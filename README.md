@@ -1,382 +1,256 @@
-<div align="center">
-
 # WeChat CLI
 
-**Query your local WeChat data from the command line.**
+一个本地命令行工具，用于查询和导出电脑上的微信数据。支持会话、聊天记录、联系人、群成员、收藏、未读消息、搜索、统计和 HTML/Markdown 导出。
 
-[![npm version](https://img.shields.io/npm/v/@canghe_ai/wechat-cli.svg)](https://www.npmjs.com/package/@canghe_ai/wechat-cli)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](https://github.com/freestylefly/wechat-cli)
+所有数据都在本机处理。初始化时提取的数据库密钥保存在本机，请勿分享 `~/.wechat-cli/all_keys.json`。
 
-Chat history · Contacts · Sessions · Favorites · Statistics · Export
+## 安装
 
-[中文文档](README_CN.md)
+### Windows（推荐源码安装）
 
-</div>
+要求 Python 3.10 或更高版本。项目目录中执行：
 
----
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
 
-## ✨ Highlights
+后续使用虚拟环境中的命令：
 
-- **🚀 Zero-config install** — `npm install -g` and you're done, no Python needed
-- **📦 11 commands** — sessions, history, search, contacts, members, stats, export, favorites, unread, new-messages, init
-- **🤖 AI-first** — JSON output by default, designed for LLM agent tool calls
-- **🔒 Fully local** — on-the-fly SQLCipher decryption, data never leaves your machine
-- **📊 Rich analytics** — top senders, message type breakdown, 24-hour activity charts
-- **📝 Flexible export** — Markdown or plain text, with time range filtering
+```powershell
+.\.venv\Scripts\wechat-cli.exe --help
+```
 
----
+也可以先激活环境：
 
-## 📥 Installation (For Humans)
+```powershell
+.\.venv\Scripts\Activate.ps1
+wechat-cli --help
+```
 
-AI Agents — skip ahead to "Installation (For AI Agents)" below.
+### macOS/Linux
 
-### npm (Recommended)
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -e .
+```
+
+macOS/Linux 的进程内存读取可能需要管理员权限，使用时将命令替换为 `sudo .venv/bin/wechat-cli`。
+
+### npm
 
 ```bash
 npm install -g @canghe_ai/wechat-cli
 ```
 
-> Currently ships a **macOS arm64** binary. Other platforms can use the pip method below. PRs with additional platform binaries are welcome.
+npm 安装需要对应平台的二进制包。如果提示找不到平台包，使用上面的 Python 源码安装方式，或使用本仓库构建的本地可执行文件。
 
-**Update to the latest version:**
+## 初始化
+
+初始化前请确保微信已经启动并登录。初始化会查找数据库、从微信进程内存提取密钥，并写入 `~/.wechat-cli/`。
+
+### Windows
+
+建议使用管理员 PowerShell：
+
+```powershell
+.\.venv\Scripts\wechat-cli.exe init
+```
+
+如果自动检测不到数据目录，显式传入新版微信的 `db_storage` 目录：
+
+```powershell
+.\.venv\Scripts\wechat-cli.exe init --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
+```
+
+新版微信通常使用 `xwechat_files\<wxid>\db_storage`，不要把旧版 `WeChat Files` 目录和它混用。初始化失败后重新提取密钥：
+
+```powershell
+.\.venv\Scripts\wechat-cli.exe init --force --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
+```
+
+当前 Windows 内存扫描器已验证微信 `4.1.8.x` 系列。不同微信版本可能改变密钥在内存中的表示，遇到新版本无法提取时请使用已验证版本。
+
+### macOS/Linux
 
 ```bash
-npm update -g @canghe_ai/wechat-cli
+sudo .venv/bin/wechat-cli init
 ```
 
-### pip
+macOS 还需要给运行命令的终端授予“完全磁盘访问权限”。
 
-```bash
-pip install wechat-cli
+### 多账号（Windows）
+
+```powershell
+.\.venv\Scripts\wechat-cli.exe init --all
 ```
 
-Requires Python >= 3.10.
+该模式为每个账号分别保存配置和密钥，之后可使用 `export-all-accounts` 批量导出。
 
-### From Source
+## 基本用法
 
-```bash
-git clone https://github.com/freestylefly/wechat-cli.git
-cd wechat-cli
-pip install -e .
+所有命令默认输出 JSON，适合脚本或 AI 工具读取。需要人类可读文本时加 `--format text`。
+
+```powershell
+# 查看最近会话
+.\.venv\Scripts\wechat-cli.exe sessions --limit 10
+
+# 查看聊天记录
+.\.venv\Scripts\wechat-cli.exe history "张三" --limit 20
+.\.venv\Scripts\wechat-cli.exe history "项目群" --start-time 2026-04-01 --end-time 2026-04-30
+
+# 搜索消息
+.\.venv\Scripts\wechat-cli.exe search "截止日期" --limit 20
+.\.venv\Scripts\wechat-cli.exe search "报告" --chat "项目群" --type file
+
+# 输出文本格式
+.\.venv\Scripts\wechat-cli.exe history "张三" --limit 20 --format text
 ```
 
----
+时间参数支持以下格式：`YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`。
 
-## 📥 Installation (For AI Agents)
+## 命令参考
 
-Simply paste the following prompt into Claude Code, OpenClaw, or any AI coding agent:
+运行任意命令的 `--help` 可以查看完整参数：
 
-```bash
-帮我配置并安装：npm install -g @canghe_ai/wechat-cli
+```powershell
+.\.venv\Scripts\wechat-cli.exe COMMAND --help
 ```
 
-For example, in Claude Code:
+### 会话和消息
 
-![install-claude-code-1](image/install-claude-code-1.png)
+```powershell
+# 最近会话；默认 20 条
+wechat-cli sessions --limit 20 [--format json|text]
 
-Note: Make sure you have Node.js installed first. You can ask your agent to set it up if needed.
+# 聊天记录
+wechat-cli history CHAT [--limit N] [--offset N]
+                    [--start-time TIME] [--end-time TIME]
+                    [--type text|image|voice|video|sticker|location|link|file|call|system]
+                    [--media] [--format json|text]
 
----
+# 全局或指定聊天搜索；--chat 可重复使用
+wechat-cli search KEYWORD [--chat CHAT]
+                   [--start-time TIME] [--end-time TIME]
+                   [--limit N] [--offset N]
+                   [--type text|image|voice|video|sticker|location|link|file|call|system]
+                   [--format json|text]
 
-## 🚀 Quick Start
+# 未读会话
+wechat-cli unread [--limit N] [--format json|text]
 
-### Step 1 — Initialize
-
-Make sure WeChat is running, then:
-
-```bash
-# macOS/Linux: may need sudo for memory scanning
-sudo wechat-cli init
-
-# Windows: run in a terminal with sufficient privileges
-wechat-cli init
+# 自上次调用以来的新会话消息
+wechat-cli new-messages [--format json|text]
 ```
 
-This auto-detects your WeChat data directory, extracts encryption keys, and saves config to `~/.wechat-cli/`.
+`new-messages` 会把检查时间保存在 `~/.wechat-cli/last_check.json`。删除该文件可以重置增量状态。
 
-![init-claude-code-1](image/init-claude-code-1.png)
+### 联系人和群聊
 
-On macOS, you'll need to run the `sudo` command and enter your password:
+```powershell
+# 搜索联系人
+wechat-cli contacts [--query KEYWORD] [--limit N] [--format json|text]
 
-![init-claude-code-2](image/init-claude-code-2.png)
+# 查看联系人详情
+wechat-cli contacts --detail NAME_OR_WXID [--format json|text]
 
-If you have multiple WeChat accounts logged in locally, you'll be prompted to choose one. Select the account you're currently using (the default is the first one):
-
-![init-claude-code-3](image/init-claude-code-3.png)
-
-If you're unsure which WeChat account is currently active, navigate to the data folder and sort by modification date to find out:
-
-![init-claude-code-4](image/init-claude-code-4.png)
-
-#### macOS: Grant Full Disk Access to Terminal
-
-Before running `init`, make sure your terminal app has **Full Disk Access**:
-
-1. Open **System Settings → Privacy & Security → Full Disk Access**
-2. Add your terminal app (e.g. Terminal, iTerm2, or the terminal in your IDE)
-3. Restart the terminal after enabling
-
-Without this permission, the tool cannot access WeChat's data directory and key extraction will fail.
-
-#### macOS: `task_for_pid failed` Error
-
-On some macOS systems, `init` may fail with `task_for_pid failed` even when running with `sudo`. This is due to macOS security restrictions on process memory access.
-
-**WeChat CLI will automatically attempt to fix this** by re-signing WeChat with the required entitlement (original entitlements are preserved). Just follow the on-screen instructions:
-
-1. The tool will re-sign WeChat automatically
-2. Quit WeChat completely (not just minimize)
-3. Reopen WeChat and log in
-4. Run `sudo wechat-cli init` again
-
-If auto re-signing fails, you can do it manually:
-
-```bash
-# Quit WeChat first, then:
-sudo codesign --force --sign - --entitlements /dev/stdin /Applications/WeChat.app <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.get-task-allow</key>
-    <true/>
-</dict>
-</plist>
-EOF
+# 查看群成员
+wechat-cli members GROUP_NAME [--format json|text]
 ```
 
-> **Heads up:** Re-signing WeChat is safe and will **not** cause account issues or bans. However, it may affect WeChat's auto-update mechanism. If you notice any feature not working properly, or want to update WeChat to the latest version, simply re-download and reinstall WeChat from the [official website](https://mac.weixin.qq.com/) — no need to re-run `init`, your existing config and keys will continue to work.
+联系人查询会匹配昵称、备注和微信 ID。群聊可以使用群名称或 `@chatroom` ID。
 
-### Step 2 — Use It
+### 收藏和统计
 
-```bash
-wechat-cli sessions                        # Recent chats
-wechat-cli history "Alice" --limit 20      # Chat messages
-wechat-cli search "deadline" --chat "Team" # Search messages
+```powershell
+# 查看收藏
+wechat-cli favorites [--limit N]
+                     [--type text|image|article|card|video]
+                     [--query KEYWORD] [--format json|text]
+
+# 统计指定聊天
+wechat-cli stats CHAT [--start-time TIME] [--end-time TIME]
+                       [--format json|text]
 ```
 
----
+### 导出
 
-## 🤖 Using with AI Agents
+```powershell
+# 导出为 Markdown 或纯文本
+wechat-cli export CHAT [--format markdown|txt] [--output FILE]
+                        [--start-time TIME] [--end-time TIME]
+                        [--limit N]
 
-WeChat CLI is designed as an AI agent tool. All commands output structured JSON by default.
+# 导出单个聊天为 HTML，同时生成 Markdown
+wechat-cli export-html CHAT [--output DIRECTORY]
+                            [--start-time TIME] [--end-time TIME]
+                            [--limit N]
 
-### Claude Code
+# 导出最近会话中的多个聊天
+wechat-cli export-all-html [--output DIRECTORY]
+                            [--limit N] [--max-chats N]
 
-Add to your project's `CLAUDE.md`:
-
-```markdown
-## WeChat CLI
-
-You can use `wechat-cli` to query my local WeChat data.
-
-Common commands:
-- `wechat-cli sessions --limit 10` — list recent chats
-- `wechat-cli history "NAME" --limit 20 --format text` — read chat history
-- `wechat-cli search "KEYWORD" --chat "CHAT_NAME"` — search messages
-- `wechat-cli contacts --query "NAME"` — search contacts
-- `wechat-cli unread` — show unread sessions
-- `wechat-cli new-messages` — get messages since last check
-- `wechat-cli members "GROUP"` — list group members
-- `wechat-cli stats "CHAT" --format text` — chat statistics
+# 导出所有已初始化账号的聊天（Windows 多账号模式）
+wechat-cli export-all-accounts [--output DIRECTORY]
+                                [--limit N] [--max-chats N]
+                                [--start-time YYYY-MM-DD]
+                                [--end-time YYYY-MM-DD]
+                                [--only-active]
+                                [--active-since YYYY-MM-DD]
+                                [--daily]
+                                [--index-file FILE]
+                                [--skip-existing]
+                                [--debug]
 ```
 
-Then in conversation you can ask Claude things like:
-- "Check my unread WeChat messages"
-- "Search for messages about the project deadline in the Team group"
-- "Who sent the most messages in the AI group this week?"
+`--active-since` 用于筛选指定日期有消息的聊天，但导出这些聊天的全部历史。`--daily` 自动使用昨天作为日期。`--skip-existing` 在 HTML 和 Markdown 文件都存在时跳过该聊天。
 
-### OpenClaw / MCP Integration
+## 配置和文件
 
-WeChat CLI works with any AI tool that can execute shell commands:
+默认状态目录是 `~/.wechat-cli`（Windows 中通常为 `C:\Users\<用户名>\.wechat-cli`）：
 
-```bash
-# Get recent conversations
-wechat-cli sessions --limit 5
+- `config.json`：数据库目录和运行配置
+- `all_keys.json`：数据库密钥索引
+- `decrypted/`：解密数据库缓存
+- `decoded_images/`：媒体解码输出目录
+- `last_check.json`：`new-messages` 的增量检查状态
 
-# Read specific chat
-wechat-cli history "Alice" --limit 30 --format text
+可以使用全局参数 `--config PATH` 或环境变量 `WECHAT_CLI_CONFIG` 指定配置文件：
 
-# Search with filters
-wechat-cli search "report" --type file --limit 10
-
-# Monitor for new messages (great for cron/automation)
-wechat-cli new-messages --format text
+```powershell
+wechat-cli --config "D:\path\to\config.json" sessions
 ```
 
----
+## 故障排查
 
-## 📖 Command Reference
+### 找不到微信数据目录
 
-### `sessions` — Recent Chats
+确认传入的是包含 `db_storage` 的目录，例如：
 
-```bash
-wechat-cli sessions                        # Last 20 sessions
-wechat-cli sessions --limit 10             # Last 10
-wechat-cli sessions --format text          # Human-readable
+```text
+D:\System\Documents\xwechat_files\wxid_xxx\db_storage
 ```
 
-### `history` — Chat Messages
+不要传入 `xwechat_files` 的上一级目录，也不要把旧版 `WeChat Files` 和新版目录混用。
 
-```bash
-wechat-cli history "Alice"                 # Last 50 messages
-wechat-cli history "Alice" --limit 100 --offset 50
-wechat-cli history "Team" --start-time "2026-04-01" --end-time "2026-04-03"
-wechat-cli history "Alice" --type link     # Only links
-wechat-cli history "Alice" --format text
+### 找不到密钥
+
+1. 确认微信已经启动并登录。
+2. Windows 使用管理员 PowerShell 运行。
+3. 确认微信版本与扫描器兼容；Windows 当前优先使用 `4.1.8.x`。
+4. 使用正确的 `xwechat_files\<wxid>\db_storage` 路径。
+5. 使用 `init --force` 重新提取。
+
+### npm 报 `MODULE_NOT_FOUND` 或缺少平台包
+
+这是 npm 平台二进制没有安装，不是 Python 密钥扫描错误。Windows 可直接使用源码安装：
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\wechat-cli.exe init
 ```
 
-**Options:** `--limit`, `--offset`, `--start-time`, `--end-time`, `--type`, `--format`
+## 许可证
 
-### `search` — Search Messages
-
-```bash
-wechat-cli search "hello"                  # Global search
-wechat-cli search "hello" --chat "Alice"   # In specific chat
-wechat-cli search "meeting" --chat "TeamA" --chat "TeamB"  # Multiple chats
-wechat-cli search "report" --type file     # Only files
-```
-
-**Options:** `--chat` (repeatable), `--start-time`, `--end-time`, `--limit`, `--offset`, `--type`, `--format`
-
-### `contacts` — Contact Search & Details
-
-```bash
-wechat-cli contacts --query "Li"           # Search contacts
-wechat-cli contacts --detail "Alice"       # Contact details
-wechat-cli contacts --detail "wxid_xxx"    # By WeChat ID
-```
-
-Returns: nickname, remark, WeChat ID, bio, avatar URL, account type.
-
-### `members` — Group Members
-
-```bash
-wechat-cli members "Team Group"            # All members (JSON)
-wechat-cli members "Team Group" --format text
-```
-
-### `stats` — Chat Statistics
-
-```bash
-wechat-cli stats "Team Group"
-wechat-cli stats "Alice" --start-time "2026-04-01" --end-time "2026-04-03"
-wechat-cli stats "Team Group" --format text
-```
-
-Returns: total messages, type breakdown, top 10 senders, 24-hour activity distribution.
-
-### `export` — Export Conversations
-
-```bash
-wechat-cli export "Alice" --format markdown              # To stdout
-wechat-cli export "Alice" --format txt --output chat.txt  # To file
-wechat-cli export "Team" --start-time "2026-04-01" --limit 1000
-```
-
-**Options:** `--format markdown|txt`, `--output`, `--start-time`, `--end-time`, `--limit`
-
-### `favorites` — WeChat Bookmarks
-
-```bash
-wechat-cli favorites                       # Recent bookmarks
-wechat-cli favorites --type article        # Articles only
-wechat-cli favorites --query "machine learning"  # Search
-```
-
-**Types:** text, image, article, card, video
-
-### `unread` — Unread Sessions
-
-```bash
-wechat-cli unread                          # All unread sessions
-wechat-cli unread --limit 10 --format text
-```
-
-### `new-messages` — Incremental New Messages
-
-```bash
-wechat-cli new-messages                    # First: return unread + save state
-wechat-cli new-messages                    # Subsequent: only new since last call
-```
-
-State saved at `~/.wechat-cli/last_check.json`. Delete to reset.
-
----
-
-## 🔍 Message Type Filter
-
-The `--type` option (on `history` and `search`):
-
-| Value | Description |
-|-------|-------------|
-| `text` | Text messages |
-| `image` | Images |
-| `voice` | Voice messages |
-| `video` | Videos |
-| `sticker` | Stickers/emojis |
-| `location` | Location shares |
-| `link` | Links and app messages |
-| `file` | File attachments |
-| `call` | Voice/video calls |
-| `system` | System messages |
-
----
-
-## 💻 System Requirements
-
-- **macOS** ≥ 26.3.1
-- **WeChat for Mac** ≤ 4.1.8.100
-
-> Older macOS versions or newer WeChat versions may not be compatible.
-
----
-
-## 🖥️ Platform Support
-
-| Platform | Status | Notes |
-|----------|--------|-------|
-| macOS (Apple Silicon) | ✅ Supported | Bundled arm64 binary |
-| macOS (Intel) | ✅ Supported | x86_64 binary needed |
-| Windows | ✅ Supported | Reads Weixin.exe process memory |
-| Linux | ✅ Supported | Reads /proc/pid/mem, requires root |
-
----
-
-## 🔧 How It Works
-
-WeChat stores chat data in SQLCipher-encrypted SQLite databases locally. WeChat CLI:
-
-1. **Extracts keys** — scans WeChat process memory for encryption keys (`init`)
-2. **Decrypts on-the-fly** — transparent page-level AES-256-CBC decryption with caching
-3. **Queries locally** — all data stays on your machine, no network access
-
----
-
-## 📄 License
-
-[Apache License 2.0](LICENSE)
-
----
-
-## ⚖️ Disclaimer
-
-This project is a local data query tool for personal use only. Please note:
-
-- **Read-only** — this tool only reads locally stored data, it does not send, modify, or delete any messages
-- **No cloud transmission** — all data stays on your local machine, nothing is uploaded to any server
-- **No WeChat ecosystem disruption** — this tool does not interfere with WeChat's normal operation, does not automate any actions, and does not violate WeChat's Terms of Service
-- **Use at your own risk** — this project is for personal learning and research purposes only. Users are responsible for ensuring compliance with local laws and regulations
-
----
-
-## 🙏 Acknowledgements
-
-This project is built on top of [wechat-decrypt](https://github.com/ylytdeng/wechat-decrypt), which provides the core WeChat database decryption and data parsing capabilities.
-
----
-
-## ⭐ Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=freestylefly/wechat-cli&type=Date)](https://star-history.com/#freestylefly/wechat-cli&Date)
+Apache-2.0

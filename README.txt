@@ -1,113 +1,70 @@
-微信聊天记录导出工具（纯文字版）
-================================
+WeChat CLI Windows 快速说明
+===========================
 
-版本：v1.0
-支持：微信 4.x 版本
+完整使用文档请查看 README.md。
 
-
-使用步骤
+一、准备
 --------
 
-1. 确保微信已登录（多账号需同时登录）
-   → 微信必须保持登录状态才能提取密钥和导出数据
+1. 确保微信已经启动并登录。
+2. 建议使用管理员 PowerShell。
+3. 当前 Windows 扫描器已验证微信 4.1.8.x。
 
-2. 双击 init.bat 初始化
-   → 提取解密密钥
-   → 保存账号配置
-   → 检测到的账号数会显示在屏幕上
+二、初始化
+----------
 
-3. 双击 export-all-html.bat 导出所有聊天
-   → 导出所有账号的所有聊天记录
-   → 输出目录：C:\Users\<用户名>\wechat-chats-backup\
-   → 每个聊天生成一个 HTML 文件
+直接自动检测：
 
-4. 双击 export-daily-html.bat 每日更新（可选）
-   → 只导出昨天有新消息的聊天
-   → 覆盖更新已有 HTML 文件
-   → 无新消息的聊天不会更新（节省时间）
+    wechat-cli.exe init
 
-5. 设置定时任务（可选）
-   → 右键 setup-scheduled-task.ps1 → 使用 PowerShell 运行
-   → 自动创建每天 09:00 执行的定时任务
-   → 微信必须保持登录状态
+如果自动检测不到目录，显式指定新版微信数据库目录：
 
+    wechat-cli.exe init --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
 
-输出目录结构
+强制重新提取密钥：
+
+    wechat-cli.exe init --force --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
+
+不要把旧版 WeChat Files 目录和新版 xwechat_files 目录混用。
+
+多账号初始化（Windows）：
+
+    wechat-cli.exe init --all
+
+三、常用命令
 ------------
 
-C:\Users\<用户名>\wechat-chats-backup\
-├── tutou136589502_cf9f\          ← 账号1
-│   ├── 文老师\index.html         ← 聊天1
-│   ├── 刘嵩\index.html           ← 聊天2
-│   └── ...
-├── wxid_ukfuya4wbm9u12_41b3\     ← 账号2
-│   └── ...
-└── ...
+    wechat-cli.exe sessions --limit 10
+    wechat-cli.exe history "联系人名称" --limit 20
+    wechat-cli.exe search "关键词" --chat "群名称"
+    wechat-cli.exe contacts --query "关键词"
+    wechat-cli.exe members "群名称"
+    wechat-cli.exe unread
+    wechat-cli.exe new-messages
+    wechat-cli.exe favorites --limit 20
+    wechat-cli.exe stats "联系人名称"
+    wechat-cli.exe export-html "联系人名称"
 
+默认输出 JSON；需要文本输出时添加：
 
+    --format text
 
+查看完整参数：
 
-HTML 特性
----------
+    wechat-cli.exe COMMAND --help
 
-✓ 全屏科技感背景（深蓝紫渐变 + 网格 + 动态光晕）
-✓ 自己消息：右边蓝色气泡
-✓ 对方消息：左边白色气泡
-✓ 昵称和时间：黑色字体（清晰可见）
-✓ 图片/视频/语音：显示占位符 [图片][视频][语音]
-✓ 撤回消息：居中显示，橙色醒目
+四、状态文件
+------------
 
+默认保存在：
 
-注意事项
---------
+    C:\Users\<用户名>\.wechat-cli\
 
-1. 只支持微信 4.x 版本
-   → 微信数据路径：D:\WechatMsg\xwechat_files\... 或类似路径
+其中 `all_keys.json` 是敏感文件，请勿发送或提交到 Git 仓库。
 
-2. init 时必须保持微信登录状态
-   → 密钥从微信进程内存中提取
-   → 如果微信未登录，init 会失败
+五、常见问题
+------------
 
-3. 导出的是纯文字版
-   → 图片/视频显示占位符（不复制媒体文件）
-   → 引用回复显示文字内容
-
-4. 多账号场景
-   → init 时所有账号必须同时登录
-   → export 会导出所有账号的聊天
-
-5. 定时任务需要微信保持登录
-   → 设置微信开机自动启动
-   → 保持微信后台运行
-
-
-常见问题
---------
-
-Q: init 失败，显示 "未找到微信进程"
-A: 确保微信已登录，重新运行 init.bat
-
-Q: 导出为空，没有聊天记录
-A: 检查微信数据目录是否正确
-   → 查看 ~/.wechat-cli/accounts/<账号>/config.json 中的 db_dir
-
-Q: 定时任务不执行
-A: 检查：
-   → 微信是否保持登录状态
-   → 电脑是否开机（休眠状态任务不执行）
-   → 任务计划程序中查看任务历史
-
-Q: 如何修改定时任务执行时间
-A: 打开任务计划程序 → 找到任务 → 属性 → 触发器 → 编辑
-
-Q: 如何删除定时任务
-A: 打开 PowerShell，执行：
-   schtasks /delete /tn "微信聊天每日导出" /f
-
-
-技术支持
---------
-
-GitHub: https://github.com/fclwtt/wechat-cli
-
-如有问题，请提交 Issue 或联系开发者。
+- 找不到密钥：确认微信正在运行、使用正确的 xwechat_files 数据目录，并用管理员权限重试。
+- npm 平台包缺失：改用 Python 源码安装，或使用本目录中的 Windows 可执行文件。
+- 初始化后重新提取：使用 `init --force`。
