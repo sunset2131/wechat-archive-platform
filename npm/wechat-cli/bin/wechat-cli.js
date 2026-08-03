@@ -18,30 +18,35 @@ const ext = process.platform === 'win32' ? '.exe' : '';
 function getBinaryPath() {
   // 1. 环境变量覆盖
   if (process.env.WECHAT_CLI_BINARY) {
-    return process.env.WECHAT_CLI_BINARY;
+    const overridePath = path.resolve(process.env.WECHAT_CLI_BINARY);
+    if (!fs.existsSync(overridePath)) {
+      throw new Error(`wechat-cli: WECHAT_CLI_BINARY does not exist: ${overridePath}`);
+    }
+    return overridePath;
   }
 
   // 2. 从平台包解析
   const pkg = PLATFORM_PACKAGES[platformKey];
   if (!pkg) {
-    console.error(`wechat-cli: unsupported platform ${platformKey}`);
-    process.exit(1);
+    throw new Error(`wechat-cli: unsupported platform ${platformKey}`);
   }
 
   try {
     return require.resolve(`${pkg}/bin/wechat-cli${ext}`);
   } catch {
-    // 3. fallback: 直接找 node_modules 下的路径
-    const modPath = path.join(
-      path.dirname(require.resolve(`${pkg}/package.json`)),
-      `bin/wechat-cli${ext}`
-    );
-    if (fs.existsSync(modPath)) return modPath;
+    try {
+      const packageDir = path.dirname(require.resolve(`${pkg}/package.json`));
+      const binaryPath = path.join(packageDir, `bin/wechat-cli${ext}`);
+      if (fs.existsSync(binaryPath)) return binaryPath;
+    } catch {
+      // The optional platform package is not installed.
+    }
   }
 
-  console.error(`wechat-cli: binary not found for ${platformKey}`);
-  console.error('Try: npm install --force @canghe/wechat-cli');
-  process.exit(1);
+  throw new Error(
+    `wechat-cli: binary package ${pkg} is not installed for ${platformKey}.\n` +
+    'Reinstall with: npm install -g @canghe_ai/wechat-cli --include=optional'
+  );
 }
 
 try {
@@ -51,5 +56,6 @@ try {
   });
 } catch (e) {
   if (e && e.status != null) process.exit(e.status);
-  throw e;
+  console.error(e && e.message ? e.message : String(e));
+  process.exit(1);
 }

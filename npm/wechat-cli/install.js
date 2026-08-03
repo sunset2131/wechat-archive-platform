@@ -30,7 +30,6 @@ try {
     console.log(`wechat-cli: set executable permission for ${platformKey}`);
   }
 } catch {
-  // Platform package was not installed (npm --no-optional or unsupported)
-  console.log(`wechat-cli: platform package ${pkg} not installed`);
-  console.log('To fix: npm install --force @canghe_ai/wechat-cli');
+  console.warn(`wechat-cli: optional binary package ${pkg} is not installed`);
+  console.warn('Reinstall with: npm install -g @canghe_ai/wechat-cli --include=optional');
 }

@@ -49,16 +49,39 @@ def _choose_candidate(candidates):
     return None
 
 
-def _auto_detect_db_dir_windows():
+def _windows_documents_dir():
+    """Return the real Windows Documents directory, including redirection."""
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            value, _ = winreg.QueryValueEx(key, "Personal")
+        if value:
+            return os.path.normpath(os.path.expandvars(value))
+    except (ImportError, OSError):
+        pass
+    return os.path.expanduser("~/Documents")
+
+
+def _resolve_windows_data_root(value):
+    value = (value or "").strip()
+    if value.casefold() == "mydocument:":
+        return _windows_documents_dir()
+    return os.path.normpath(os.path.expandvars(os.path.expanduser(value))) if value else None
+
+
+def find_windows_db_dirs():
+    """Find all WeChat 4.x db_storage directories configured on Windows."""
     appdata = os.environ.get("APPDATA", "")
     config_dir = os.path.join(appdata, "Tencent", "xwechat", "config")
     if not os.path.isdir(config_dir):
-        return None
+        return []
     data_roots = []
     for ini_file in glob_mod.glob(os.path.join(config_dir, "*.ini")):
         try:
             content = None
-            for enc in ("utf-8", "gbk"):
+            for enc in ("utf-8-sig", "gbk"):
                 try:
                     with open(ini_file, "r", encoding=enc) as f:
                         content = f.read(1024).strip()
@@ -67,19 +90,32 @@ def _auto_detect_db_dir_windows():
                     continue
             if not content or any(c in content for c in "\n\r\x00"):
                 continue
-            if os.path.isdir(content):
-                data_roots.append(content)
+            root = _resolve_windows_data_root(content)
+            if root and os.path.isdir(root):
+                data_roots.append(root)
         except OSError:
             continue
     seen = set()
     candidates = []
     for root in data_roots:
-        pattern = os.path.join(root, "xwechat_files", "*", "db_storage")
-        for match in glob_mod.glob(pattern):
+        root_name = os.path.basename(os.path.normpath(root)).casefold()
+        if root_name == "db_storage":
+            matches = [root]
+        elif root_name == "xwechat_files":
+            matches = glob_mod.glob(os.path.join(root, "*", "db_storage"))
+        else:
+            matches = glob_mod.glob(os.path.join(root, "xwechat_files", "*", "db_storage"))
+        for match in matches:
             normalized = os.path.normcase(os.path.normpath(match))
             if os.path.isdir(match) and normalized not in seen:
                 seen.add(normalized)
                 candidates.append(match)
+    candidates.sort(key=os.path.normcase)
+    return candidates
+
+
+def _auto_detect_db_dir_windows():
+    candidates = find_windows_db_dirs()
     return _choose_candidate(candidates)
 
 
