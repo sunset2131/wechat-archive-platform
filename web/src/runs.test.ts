@@ -6,7 +6,11 @@ import {
   decideRunLogRefresh,
   fetchFilteredRuns,
   formatLogsForCopy,
+  formatScheduleWait,
   logLevelLabel,
+  runCollectionBatch,
+  runCollectionBatchLabel,
+  runScheduleWait,
   type RunsApiRequester,
 } from "./runs";
 import type { Run, RunLog } from "./types";
@@ -14,7 +18,7 @@ import type { Run, RunLog } from "./types";
 function makeRun(overrides: Partial<Run> & { id: number }): Run {
   return {
     channel_id: 1,
-    trigger_type: "scheduled",
+    trigger_type: "schedule",
     status: "success",
     started_at: "2026-04-01T10:00:00Z",
     finished_at: "2026-04-01T10:00:05Z",
@@ -320,5 +324,158 @@ describe("decideRunLogRefresh unified manual/auto refresh decisions", () => {
       silent: true,
       preserveLogs: true,
     });
+  });
+});
+
+describe("same-account merged collection metadata", () => {
+  it("keeps legacy and single-channel runs unchanged", () => {
+    expect(runCollectionBatch({})).toBeNull();
+    expect(
+      runCollectionBatch({ collection_batch_id: null, collection_batch_size: null }),
+    ).toBeNull();
+    expect(runCollectionBatch({ collection_batch_id: "   " })).toBeNull();
+    expect(runCollectionBatch({ collection_batch_id: "batch-7" })).toEqual({
+      id: "batch-7",
+      size: null,
+    });
+    expect(
+      runCollectionBatch({ collection_batch_id: "batch-7", collection_batch_size: 1 }),
+    ).toEqual({ id: "batch-7", size: null });
+  });
+
+  it("accepts only whole batch sizes of two or more merged channels", () => {
+    expect(
+      runCollectionBatch({ collection_batch_id: "batch-7", collection_batch_size: 2 }),
+    ).toEqual({ id: "batch-7", size: 2 });
+    expect(
+      runCollectionBatch({ collection_batch_id: "batch-7", collection_batch_size: 3 }),
+    ).toEqual({ id: "batch-7", size: 3 });
+    for (const size of [0, 1, 2.5, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        runCollectionBatch({ collection_batch_id: "batch-7", collection_batch_size: size })?.size,
+      ).toBeNull();
+    }
+  });
+
+  it("labels the merged chip with the channel count only for a valid batch size", () => {
+    expect(runCollectionBatchLabel(2)).toBe("同账号合并 · 2 个通道");
+    expect(runCollectionBatchLabel(3)).toBe("同账号合并 · 3 个通道");
+    for (const size of [null, undefined, 0, 1, 2.5, Number.NaN]) {
+      expect(runCollectionBatchLabel(size)).toBe("同账号合并");
+    }
+  });
+});
+
+describe("provable scheduling wait", () => {
+  it("uses scheduled_for for timed runs", () => {
+    const wait = runScheduleWait({
+      trigger_type: "schedule",
+      created_at: "2026-12-06T09:59:50Z",
+      scheduled_for: "2026-12-06T09:59:55Z",
+      started_at: "2026-12-06T10:00:07Z",
+    });
+    expect(wait).toMatchObject({
+      ms: 12_000,
+      source: "scheduled",
+      label: "12.0s",
+    });
+    expect(wait?.title).toContain("计划到期");
+  });
+
+  it("uses created_at for manual runs", () => {
+    const wait = runScheduleWait({
+      trigger_type: "manual",
+      created_at: "2026-12-06T10:00:00Z",
+      scheduled_for: "2026-12-06T09:00:00Z",
+      started_at: "2026-12-06T10:00:02Z",
+    });
+    expect(wait).toMatchObject({
+      ms: 2_000,
+      source: "manual",
+      label: "2.0s",
+    });
+    expect(wait?.title).toContain("手动运行");
+  });
+
+  it("hides waits that are unknown, invalid or negative", () => {
+    const base = {
+      trigger_type: "schedule",
+      created_at: "2026-12-06T10:00:00Z",
+      started_at: "2026-12-06T10:00:05Z",
+    };
+    // Legacy scheduled rows have no scheduled_for.
+    expect(runScheduleWait({ ...base, scheduled_for: null })).toBeNull();
+    expect(runScheduleWait({ ...base, scheduled_for: "not-a-date" })).toBeNull();
+    // Pending runs have not started yet.
+    expect(runScheduleWait({ ...base, scheduled_for: base.created_at, started_at: null })).toBeNull();
+    // Clock skew must never render a negative queue time.
+    expect(
+      runScheduleWait({
+        ...base,
+        scheduled_for: "2026-12-06T10:00:09Z",
+      }),
+    ).toBeNull();
+    expect(
+      runScheduleWait({
+        trigger_type: "manual",
+        created_at: "2026-12-06T10:00:09Z",
+        started_at: "2026-12-06T10:00:05Z",
+      }),
+    ).toBeNull();
+    expect(
+      runScheduleWait({
+        trigger_type: "manual",
+        created_at: "invalid",
+        started_at: "2026-12-06T10:00:05Z",
+      }),
+    ).toBeNull();
+  });
+
+  it("shows a real zero wait as 0 seconds", () => {
+    const at = "2026-12-06T10:00:00Z";
+    expect(
+      runScheduleWait({
+        trigger_type: "schedule",
+        created_at: at,
+        scheduled_for: at,
+        started_at: at,
+      }),
+    ).toMatchObject({ ms: 0, label: "0 秒" });
+    expect(
+      runScheduleWait({ trigger_type: "manual", created_at: at, started_at: at }),
+    ).toMatchObject({ ms: 0, label: "0 秒" });
+  });
+
+  it("keeps non-zero sub-second waits approximate", () => {
+    const wait = runScheduleWait({
+      trigger_type: "schedule",
+      created_at: "2026-12-06T09:59:50Z",
+      scheduled_for: "2026-12-06T09:59:59.500Z",
+      started_at: "2026-12-06T10:00:00Z",
+    });
+    expect(wait).toMatchObject({ ms: 500, label: "<1s" });
+  });
+
+  it("ignores trigger types without a supported baseline", () => {
+    for (const trigger_type of ["scheduled", "import", "", "MANUAL"]) {
+      expect(
+        runScheduleWait({
+          trigger_type,
+          created_at: "2026-12-06T10:00:00Z",
+          scheduled_for: "2026-12-06T10:00:00Z",
+          started_at: "2026-12-06T10:00:05Z",
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("formats sub-second waits without fake precision", () => {
+    expect(formatScheduleWait(0)).toBe("0 秒");
+    expect(formatScheduleWait(1)).toBe("<1s");
+    expect(formatScheduleWait(999)).toBe("<1s");
+    expect(formatScheduleWait(1_200)).toBe("1.2s");
+    expect(formatScheduleWait(65_000)).toBe("1m 5s");
+    expect(formatScheduleWait(-1)).toBe("—");
+    expect(formatScheduleWait(Number.NaN)).toBe("—");
   });
 });

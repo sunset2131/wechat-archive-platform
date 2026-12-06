@@ -437,11 +437,10 @@ def collect_conversation_messages(
     # release the run/channel row locks between batches without sharing cursors.
     def checkpoint(seen: int = 0, inserted: int = 0) -> None:
         if guard is not None:
-            run = guard.check(db)
-            if seen and commit_batches:
-                run.messages_seen += seen
-                run.messages_inserted += inserted
-                run.messages_skipped += seen - inserted
+            if commit_batches:
+                guard.checkpoint(db, seen, inserted)
+            else:
+                guard.check(db)
         if commit_batches:
             db.commit()
 
@@ -593,7 +592,7 @@ def collect_conversation_messages(
                                     )
                             except Exception as exc:
                                 stats.errors.append(
-                f"消息 {write_result.message_id} 的图片处理失败：{type(exc).__name__}"
+                                    f"消息 {write_result.message_id} 的图片处理失败：{type(exc).__name__}"
                                 )
                     cursor = advance_cursor(
                         db,

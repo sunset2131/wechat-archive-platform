@@ -9,10 +9,12 @@ from sqlalchemy import select, update
 
 from wechat_archive.archive.service import CollectionStats
 from wechat_archive.db.models import Account, Channel, ChannelRun
+from wechat_archive.db.session import session_scope
 from wechat_archive.worker.scheduler import (
     RunOutcome,
     _in_window,
     claim_run,
+    claim_runs,
     compute_next_run,
     finish_run,
 )
@@ -117,6 +119,45 @@ def test_second_worker_cannot_claim_same_channel(db):
     second = claim_run(db, "worker-2", now)
     assert first is not None
     assert second is None
+
+
+def test_account_batch_claim_caps_members_and_excludes_busy_account(db):
+    account, seed = _channel(db)
+    now = datetime.now(timezone.utc)
+    due = seed.next_run_at
+    siblings = [
+        Channel(
+            account_id=account.id, name=f"Sibling {i}", slug=f"{seed.slug}-{i}",
+            enabled=i != 10, next_run_at=now + timedelta(minutes=1) if i == 9 else due,
+        )
+        for i in range(1, 11)
+    ]
+    other = Account(wxid=f"{account.wxid}_other", display_name="Other")
+    db.add(other)
+    db.flush()
+    other_channel = Channel(
+        account_id=other.id, name="Other", slug=f"{seed.slug}-other",
+        enabled=True, next_run_at=due,
+    )
+    db.add_all([*siblings, other_channel])
+    db.commit()
+
+    first = claim_runs(db, "batch-1", now)
+    assert [run.channel_id for run in first] == [seed.id, *(item.id for item in siblings[:7])]
+    assert len({run.collection_batch_id for run in first}) == 1
+    assert first[0].collection_batch_id
+    assert all(run.collection_batch_size == 8 and run.scheduled_for == due for run in first)
+    with session_scope() as other_worker:
+        assert not claim_runs(other_worker, "batch-2", now)
+    db.commit()
+    with session_scope() as other_worker:
+        second = claim_runs(other_worker, "batch-2", now)
+        assert [run.channel_id for run in second] == [other_channel.id]
+        assert second[0].collection_batch_id is None
+    assert siblings[7].next_run_at == due
+    assert siblings[8].next_run_at > now
+    assert siblings[9].next_run_at == due
+    assert not claim_runs(db, "batch-3", now)
 
 
 def test_lease_generation_mismatch_rejects_finish(db):

@@ -9,15 +9,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
 from wechat_archive.archive import service
 from wechat_archive.archive.cursors import advance_cursor
+from wechat_archive.archive.metadata import MetadataStats
 from wechat_archive.archive.service import AccountPaths, SourceSnapshots, collect_conversation_messages
 from wechat_archive.collector.snapshot import Snapshotter
-from wechat_archive.db.models import Account, Channel, ChannelRun, Conversation, Message, SyncCursor
+from wechat_archive.db.models import Account, Channel, ChannelRun, ChannelSource, Conversation, Message, RunLog, SyncCursor
 from wechat_archive.db.session import advisory_session, session_scope
 from wechat_archive.worker.lease import RunLeaseGuard
+from wechat_archive.worker import executor
 
 
 def _make_db(path, username):
@@ -66,6 +68,106 @@ def _synthetic_conversation(db, username):
     db.add(conversation)
     db.flush()
     return account, conversation
+
+
+@pytest.mark.parametrize("revoked_count", [0, 1, 2])
+def test_merged_run_shares_scan_and_credits_only_authorized_runs(db, tmp_path, monkeypatch, revoked_count):
+    account, first = _synthetic_conversation(db, "batch-first")
+    shared = Conversation(account_id=account.id, username="batch-shared", display_name="Shared", kind="private")
+    third = Conversation(account_id=account.id, username="batch-third", display_name="Third", kind="private")
+    db.add_all([shared, third])
+    db.flush()
+    channels = [
+        Channel(account_id=account.id, name=name, slug=f"{account.wxid}-{name}", enabled=True)
+        for name in ("first", "second")
+    ]
+    db.add_all(channels)
+    db.flush()
+    expires = datetime.now(timezone.utc) + timedelta(seconds=120)
+    runs = []
+    for channel, scope in zip(channels, ((first, shared), (shared, third))):
+        for conversation in scope:
+            db.add(ChannelSource(
+                account_id=account.id, channel_id=channel.id, conversation_id=conversation.id,
+            ))
+        run = ChannelRun(
+            channel_id=channel.id, trigger_type="schedule", status="running", lease_owner="batch-test",
+            lease_expires_at=expires, lease_generation=1, whitelist_version=channel.whitelist_version,
+            collection_batch_id=account.wxid[5:], collection_batch_size=2,
+        )
+        db.add(run)
+        runs.append(run)
+    db.flush()
+    ids = [run.id for run in runs]
+    db.commit()
+
+    paths = {
+        f"message/message_{i}.db": _make_db(tmp_path / f"message_{i}.db", conv.username)
+        for i, conv in enumerate((first, shared, third))
+    }
+    snapshot_calls = []
+    metadata_calls = []
+    scanned = []
+
+    def snapshot(*args, **kwargs):
+        snapshot_calls.append(True)
+        return SourceSnapshots(paths, dict.fromkeys(paths, "gen"), None, None)
+
+    def metadata(*args):
+        metadata_calls.append(True)
+        return MetadataStats(contacts=0, conversations=3, contact_source_ok=True, session_source_ok=True)
+
+    def collect(db, account_id, conversation, sources, **kwargs):
+        scanned.append(conversation.id)
+        return collect_conversation_messages(db, account_id, conversation, sources, batch_size=1, **kwargs)
+
+    read = service.read_table_batch
+
+    def read_and_revoke(table, *, after_local_id, **kwargs):
+        if revoked_count and table.source_db == "message/message_1.db" and after_local_id == 1:
+            with session_scope() as edit:
+                for original in channels[:revoked_count]:
+                    channel = edit.get(Channel, original.id, with_for_update=True)
+                    channel.whitelist_version += 1
+                    edit.execute(delete(ChannelSource).where(
+                        ChannelSource.channel_id == channel.id, ChannelSource.conversation_id == shared.id,
+                    ))
+        return read(table, after_local_id=after_local_id, **kwargs)
+
+    monkeypatch.setattr(executor, "discover_account_paths", lambda: [
+        AccountPaths(account.wxid, tmp_path, tmp_path / "synthetic-keys.json", tmp_path),
+    ])
+    monkeypatch.setattr(executor, "snapshot_sources", snapshot)
+    monkeypatch.setattr(executor, "sync_account_metadata", metadata)
+    monkeypatch.setattr(executor, "collect_conversation_messages", collect)
+    monkeypatch.setattr(service, "read_table_batch", read_and_revoke)
+
+    outcomes = executor.execute_runs(ids, "batch-test")
+    assert snapshot_calls == [True] and metadata_calls == [True]
+    assert scanned == ([first.id, shared.id] if revoked_count == 2 else [first.id, shared.id, third.id])
+    assert [outcomes[ident].status for ident in ids] == ["partial"] * revoked_count + ["success"] * (2 - revoked_count)
+    db.expire_all()
+    assert [db.get(ChannelRun, ident).messages_inserted for ident in ids] == [
+        3 if revoked_count else 4, 1 if revoked_count == 2 else 4,
+    ]
+    assert [db.get(ChannelRun, ident).messages_in_scope for ident in ids] == [
+        2 if revoked_count else 4, 0 if revoked_count == 2 else 4,
+    ]
+    db_messages = db.scalar(select(func.count()).select_from(Message).where(Message.account_id == account.id))
+    assert db_messages == (3 if revoked_count == 2 else 6)
+    if revoked_count == 2:
+        cursor = db.scalar(select(SyncCursor).where(
+            SyncCursor.account_id == account.id,
+            SyncCursor.source_db == "message/message_1.db",
+        ))
+        assert cursor.reconcile_status == "reconciling"
+        assert cursor.reconcile_local_id == 1
+    visible_ids = {
+        row.context["conversation_id"]
+        for row in db.scalars(select(RunLog).where(RunLog.run_id == ids[0]))
+        if "conversation_id" in row.context
+    }
+    assert visible_ids == {first.id, shared.id}
 
 
 def test_unverified_wal_freezes_cursor_without_hiding_error(db, tmp_path):

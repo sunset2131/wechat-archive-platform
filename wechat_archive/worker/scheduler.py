@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import exists, func, select, text
@@ -11,6 +12,9 @@ from sqlalchemy.orm import Session
 
 from ..archive.service import CollectionStats
 from ..db.models import Channel, ChannelRun, ChannelSource, Message, RunLog
+
+MAX_BATCH_CHANNELS = 8
+WHITELIST_CHANGED = "采集期间通道白名单发生变化"
 
 
 @dataclass
@@ -98,80 +102,136 @@ def _busy_run_exists():
     )
 
 
-def claim_run(db: Session, worker_id: str, now: datetime | None = None) -> ChannelRun | None:
+def _account_running():
+    other_channel = Channel.__table__.alias()
+    active_run = ChannelRun.__table__.alias()
+    return exists(
+        select(1)
+        .select_from(other_channel.join(active_run, other_channel.c.id == active_run.c.channel_id))
+        .where(other_channel.c.account_id == Channel.account_id, active_run.c.status == "running")
+    )
+
+
+def claim_runs(
+    db: Session, worker_id: str, now: datetime | None = None, *, limit: int = MAX_BATCH_CHANNELS
+) -> list[ChannelRun]:
+    # Serialize selection across workers. The transaction ends before any snapshot I/O.
+    if not db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended('wechat:claim-runs', 0))")):
+        return []
     now = now or datetime.now(timezone.utc)
     lease_until = now + timedelta(seconds=120)
     initialize_channels(db, now)
-
-    manual = db.scalar(
-        select(ChannelRun)
-        .where(ChannelRun.status == "pending")
+    manual_query = (
+        select(Channel, ChannelRun.id)
+        .join(ChannelRun, ChannelRun.channel_id == Channel.id)
+        .where(ChannelRun.status == "pending", ~_account_running())
         .order_by(ChannelRun.id)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=Channel, skip_locked=True)
         .limit(1)
     )
-    if manual is not None:
-        manual.status = "running"
-        manual.started_at = now
-        manual.lease_owner = worker_id
-        manual.lease_expires_at = lease_until
-        manual.lease_generation = (manual.lease_generation or 0) + 1
-        db.flush()
-        return manual
+    manual_candidate = db.execute(manual_query).first()
+    if manual_candidate is not None:
+        _, run_id = manual_candidate
+        manual = db.get(ChannelRun, run_id, populate_existing=True, with_for_update=True)
+        if manual is not None and manual.status == "pending":
+            manual.status = "running"
+            manual.started_at = now
+            manual.lease_owner = worker_id
+            manual.lease_expires_at = lease_until
+            manual.lease_generation = (manual.lease_generation or 0) + 1
+            db.flush()
+            return [manual]
 
-    channel = db.scalar(
-        select(Channel)
-        .where(
-            Channel.enabled.is_(True),
-            Channel.next_run_at.is_not(None),
-            Channel.next_run_at <= now,
-            ~_busy_run_exists(),
+    due_query = (
+        select(Channel).where(
+            Channel.enabled.is_(True), Channel.next_run_at <= now,
+            ~_busy_run_exists(), ~_account_running(),
         )
-        .order_by(Channel.next_run_at)
+        .order_by(Channel.next_run_at, Channel.id)
         .with_for_update(skip_locked=True)
         .limit(1)
+        .execution_options(populate_existing=True)
     )
-    if channel is None:
-        return None
-    if not _in_window(channel, now):
-        channel.next_run_at = _next_window_start(channel, now)
+    selected = []
+    while len(selected) < limit:
+        channel = db.scalar(due_query)
+        if channel is None:
+            break
+        if not _in_window(channel, now):
+            channel.next_run_at = _next_window_start(channel, now)
+        else:
+            # Recheck after taking the channel lock in case a manual request committed
+            # after the due query started.
+            active = db.scalar(
+                select(exists().where(
+                    ChannelRun.channel_id == channel.id,
+                    ChannelRun.status.in_(("pending", "running")),
+                ))
+            )
+            if not active:
+                selected.append((channel, channel.next_run_at))
+                channel.last_run_at = now
+                channel.next_run_at = compute_next_run(channel, now, now)
+                if len(selected) == 1:
+                    due_query = due_query.where(Channel.account_id == channel.account_id)
         db.flush()
-        return None
 
-    run = ChannelRun(
-        channel_id=channel.id,
-        trigger_type="schedule",
-        status="running",
-        started_at=now,
-        lease_owner=worker_id,
-        lease_expires_at=lease_until,
-        lease_generation=1,
-        whitelist_version=channel.whitelist_version,
-    )
-    db.add(run)
-    channel.last_run_at = now
-    channel.next_run_at = compute_next_run(channel, now, now)
+    batch_id = uuid4().hex if len(selected) > 1 else None
+    runs = [
+        ChannelRun(
+            channel_id=channel.id,
+            trigger_type="schedule",
+            status="running",
+            started_at=now,
+            scheduled_for=scheduled_for,
+            collection_batch_id=batch_id,
+            collection_batch_size=len(selected) if batch_id else None,
+            lease_owner=worker_id,
+            lease_expires_at=lease_until,
+            lease_generation=1,
+            whitelist_version=channel.whitelist_version,
+        )
+        for channel, scheduled_for in selected
+    ]
+    db.add_all(runs)
     db.flush()
-    return run
+    return runs
+
+
+def claim_run(db: Session, worker_id: str, now: datetime | None = None) -> ChannelRun | None:
+    runs = claim_runs(db, worker_id, now, limit=1)
+    return runs[0] if runs else None
 
 
 def reclaim_expired_runs(db: Session, now: datetime | None = None) -> int:
     from ..services.notifications import notify_failure
 
     now = now or datetime.now(timezone.utc)
-    expired = db.scalars(
-        select(ChannelRun)
+    expired = db.execute(
+        select(ChannelRun.id, ChannelRun.channel_id)
         .where(
             ChannelRun.status == "running",
             ChannelRun.lease_expires_at.is_not(None),
             ChannelRun.lease_expires_at < now,
         )
-        .with_for_update(skip_locked=True)
+        .order_by(ChannelRun.channel_id)
     ).all()
-    for run in expired:
+    reclaimed = 0
+    for run_id, channel_id in expired:
         channel = db.scalar(
-            select(Channel).where(Channel.id == run.channel_id).with_for_update()
+            select(Channel).where(Channel.id == channel_id).with_for_update(skip_locked=True)
         )
+        if channel is None:
+            continue
+        run = db.scalar(
+            select(ChannelRun)
+            .where(ChannelRun.id == run_id, ChannelRun.status == "running", ChannelRun.lease_expires_at < now)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if run is None:
+            continue
+        reclaimed += 1
         run.status = "failed"
         run.finished_at = now
         run.error = "工作进程租约已过期"
@@ -208,7 +268,7 @@ def reclaim_expired_runs(db: Session, now: datetime | None = None) -> int:
             run.log_count = (run.log_count or 0) + 1
             notify_failure(db, channel, run, run.error, now)
     db.flush()
-    return len(expired)
+    return reclaimed
 
 
 def finish_run(
@@ -220,6 +280,9 @@ def finish_run(
     worker_id: str | None = None,
     lease_generation: int | None = None,
 ) -> None:
+    channel = db.get(Channel, run.channel_id, populate_existing=True, with_for_update=True)
+    if channel is None:
+        return
     run = db.scalar(
         select(ChannelRun)
         .where(ChannelRun.id == run.id)
@@ -234,14 +297,6 @@ def finish_run(
         raise RuntimeError("采集任务租约版本已变化")
     if run.status != "running":
         raise RuntimeError("采集任务当前未运行")
-    channel = db.scalar(
-        select(Channel)
-        .where(Channel.id == run.channel_id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    )
-    if channel is None:
-        return
     db_now = db.scalar(text("SELECT clock_timestamp()"))
     if run.lease_expires_at is None or run.lease_expires_at <= db_now:
         raise RuntimeError("采集任务租约已过期")
@@ -251,7 +306,8 @@ def finish_run(
     error = outcome.error
     if channel.whitelist_version != run.whitelist_version:
         status = "partial" if status == "success" else status
-        error = (error + "；" if error else "") + "采集期间通道白名单发生变化"
+        if WHITELIST_CHANGED not in (error or ""):
+            error = (error + "；" if error else "") + WHITELIST_CHANGED
 
     run.status = status
     run.finished_at = now

@@ -61,6 +61,8 @@ import ChannelExportModal from "../components/ChannelExportModal.vue";
 import ChannelMediaBackfillCard from "../components/ChannelMediaBackfillCard.vue";
 import CredentialVaultModal from "../components/CredentialVaultModal.vue";
 import StatusPill from "../components/ui/StatusPill.vue";
+import RunBatchBadge from "../components/ui/RunBatchBadge.vue";
+import RunScheduleWait from "../components/ui/RunScheduleWait.vue";
 import CopyCodeBlock from "../components/ui/CopyCodeBlock.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import FavoriteButton from "../components/ui/FavoriteButton.vue";
@@ -1292,7 +1294,7 @@ onUnmounted(() => {
                 @click="selectRun(run)"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-1.5">
                     <span class="tabular font-mono text-[12.5px] font-bold">#{{ run.id }}</span>
                     <StatusPill
                       :tone="statusTone(displayedRunStatus(run))"
@@ -1303,12 +1305,13 @@ onUnmounted(() => {
                     <span class="rounded-full bg-surface-container px-2 py-0.5 text-[10.5px] font-medium text-on-surface-variant">
                       {{ run.trigger_type === "manual" ? "手动" : "定时" }}
                     </span>
+                    <RunBatchBadge :run="run" />
                   </div>
-                  <span class="tabular font-mono text-[11.5px] opacity-75">
+                  <span class="tabular shrink-0 font-mono text-[11.5px] opacity-75">
                     {{ formatDuration(run.duration_ms) }}
                   </span>
                 </div>
-                <div class="flex items-center justify-between gap-2 text-[12px] opacity-85">
+                <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[12px] opacity-85">
                   <span class="tabular truncate">{{ runTime(run).primary }}</span>
                   <span class="tabular shrink-0 font-mono">
                     扫描 {{ run.messages_seen }} ·
@@ -1318,6 +1321,7 @@ onUnmounted(() => {
                 <div v-if="runTime(run).secondary" class="tabular text-[11px] opacity-70">
                   {{ runTime(run).secondary }}
                 </div>
+                <RunScheduleWait :run="run" class="text-[11px] opacity-70" />
                 <div v-if="visibleRunError(run)" class="truncate text-[11.5px] font-medium text-error">
                   {{ visibleRunError(run) }}
                 </div>

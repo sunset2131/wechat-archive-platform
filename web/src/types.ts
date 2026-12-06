@@ -128,6 +128,8 @@ export interface MediaBackfillJob {
 }
 export interface Run {
   id: number; channel_id: number; trigger_type: string; status: string;
+  collection_batch_id?: string | null; collection_batch_size?: number | null;
+  scheduled_for?: string | null;
   started_at: string | null; finished_at: string | null; created_at: string; duration_ms: number | null;
   conversations_total: number; messages_seen: number; messages_inserted: number;
   messages_skipped: number; messages_in_scope: number; error: string | null; log_count: number;

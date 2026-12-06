@@ -14,10 +14,10 @@ from ..config import get_settings
 from ..db.session import session_scope
 from ..logging import get_logger, setup_logging
 from ..services.accounts import sync_account_rows
-from .executor import execute_run
+from .executor import execute_runs
 from .media_backfill import claim_media_backfill, execute_media_backfill
 from .media_temp_scan import scan_temp_media_once
-from .scheduler import claim_run, reclaim_expired_runs
+from .scheduler import claim_runs, reclaim_expired_runs
 
 logger = get_logger(__name__)
 
@@ -56,18 +56,17 @@ def run_worker(stop_event=None) -> None:
 
     with Snapshotter(reuse_unchanged=True) as snapshots:
         while not stop.is_set():
-            run_id = None
+            run_ids = []
             media_backfill_id = None
             try:
                 with session_scope() as db:
                     reclaim_expired_runs(db, datetime.now(timezone.utc))
-                    run = claim_run(db, worker_id, datetime.now(timezone.utc))
-                    if run is not None:
-                        run_id = run.id
-                    else:
+                with session_scope() as db:
+                    run_ids = [run.id for run in claim_runs(db, worker_id)]
+                    if not run_ids:
                         media_backfill_id = claim_media_backfill(db, worker_id)
-                if run_id is not None:
-                    execute_run(run_id, worker_id, snapshot_cache=snapshots, stopping=stop)
+                if run_ids:
+                    execute_runs(run_ids, worker_id, snapshot_cache=snapshots, stopping=stop)
                     _scan_temp_media()
                     continue
                 if media_backfill_id is not None:

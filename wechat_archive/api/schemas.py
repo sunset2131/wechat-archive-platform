@@ -135,6 +135,9 @@ class ChannelRunOut(BaseModel):
     id: int
     channel_id: int
     trigger_type: str
+    collection_batch_id: str | None = None
+    collection_batch_size: int | None = None
+    scheduled_for: datetime | None = None
     status: str
     started_at: datetime | None
     finished_at: datetime | None

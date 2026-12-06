@@ -1,4 +1,5 @@
 import type { Run, RunLog, SnapshotPolicy } from "./types";
+import { formatDuration } from "./api";
 import { visibleSnapshotPolicyStatus } from "./snapshotPolicy";
 
 export const RUNS_WINDOW_LIMIT = 100;
@@ -41,6 +42,94 @@ export function formatLogsForCopy(
 
 export function displayedRunStatus(run: Pick<Run, "status" | "error">, allowPartialSnapshot: boolean): string {
   return visibleSnapshotPolicyStatus(run.status, run.error, allowPartialSnapshot);
+}
+
+export interface RunCollectionBatch {
+  id: string;
+  /** Member count of the account batch; `null` when unknown or invalid. */
+  size: number | null;
+}
+
+/**
+ * The backend only tags real merged batches, which always span two or more
+ * channels. Any other count (legacy, malformed, single-channel) is unknown and
+ * must not be rendered as a factual member count.
+ */
+function batchMemberCount(size: number | null | undefined): number | null {
+  return typeof size === "number" && Number.isInteger(size) && size >= 2 ? size : null;
+}
+
+/**
+ * Same-account merged collection metadata for a run. Old records and ordinary
+ * single-channel runs have no `collection_batch_id`, so they stay unchanged.
+ */
+export function runCollectionBatch(
+  run: Pick<Run, "collection_batch_id" | "collection_batch_size">,
+): RunCollectionBatch | null {
+  const id = typeof run.collection_batch_id === "string" ? run.collection_batch_id.trim() : "";
+  if (!id) return null;
+  return { id, size: batchMemberCount(run.collection_batch_size) };
+}
+
+/** Compact chip label: `同账号合并 · 3 个通道` (count hidden when unknown). */
+export function runCollectionBatchLabel(size: number | null | undefined): string {
+  const count = batchMemberCount(size);
+  return count === null ? "同账号合并" : `同账号合并 · ${count} 个通道`;
+}
+
+export type RunWaitSource = "manual" | "scheduled";
+
+export interface RunScheduleWait {
+  ms: number;
+  source: RunWaitSource;
+  label: string;
+  title: string;
+}
+
+function parseTimestamp(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Format a queue wait: an exact zero is a real measurement, while a non-zero
+ * sub-second wait stays approximate instead of pretending to be precise.
+ */
+export function formatScheduleWait(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms === 0) return "0 秒";
+  return ms < 1000 ? "<1s" : formatDuration(ms);
+}
+
+/**
+ * Provable scheduling wait for one run:
+ * - scheduled runs: `started_at - scheduled_for` (legacy rows have no `scheduled_for`)
+ * - manual runs: `started_at - created_at`
+ * Only those two trigger kinds are produced by the backend and have a provable
+ * baseline; anything else stays unknown. Missing/invalid timestamps and negative
+ * clock-skew deltas also stay unknown (`null`), so the UI never shows a fabricated
+ * or negative queue time.
+ */
+export function runScheduleWait(
+  run: Pick<Run, "trigger_type" | "started_at" | "created_at" | "scheduled_for">,
+): RunScheduleWait | null {
+  const manual = run.trigger_type === "manual";
+  if (!manual && run.trigger_type !== "schedule") return null;
+  const started = parseTimestamp(run.started_at);
+  if (started === null) return null;
+  const baseline = manual ? parseTimestamp(run.created_at) : parseTimestamp(run.scheduled_for);
+  if (baseline === null) return null;
+  const ms = started - baseline;
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return {
+    ms,
+    source: manual ? "manual" : "scheduled",
+    label: formatScheduleWait(ms),
+    title: manual
+      ? "手动运行从创建到开始执行的等待时长"
+      : "定时任务从计划到期到开始执行的调度等待",
+  };
 }
 
 export function isActiveRunStatus(status: string | null | undefined): boolean {

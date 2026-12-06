@@ -598,7 +598,7 @@ def run_channel(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    channel = db.get(Channel, channel_id)
+    channel = db.get(Channel, channel_id, with_for_update=True)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
     active = db.scalar(

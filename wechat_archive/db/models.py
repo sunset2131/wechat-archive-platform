@@ -400,6 +400,9 @@ class ChannelRun(Base):
         BigInteger, ForeignKey("channels.id", ondelete="CASCADE"), nullable=False
     )
     trigger_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    collection_batch_id: Mapped[str | None] = mapped_column(String(32))
+    collection_batch_size: Mapped[int | None] = mapped_column(SmallInteger)
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

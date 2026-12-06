@@ -6,6 +6,8 @@ import type { Channel, Run, RunLog } from "../types";
 import { runStartDisplay } from "../time";
 import { useUi } from "../stores/ui";
 import StatusPill from "../components/ui/StatusPill.vue";
+import RunBatchBadge from "../components/ui/RunBatchBadge.vue";
+import RunScheduleWait from "../components/ui/RunScheduleWait.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import MdSwitch from "../components/ui/MdSwitch.vue";
 import ModalDialog from "../components/ui/ModalDialog.vue";
@@ -414,10 +416,14 @@ onUnmounted(() => {
               {{ runTime(run).secondary }}
             </div>
 
-            <div class="flex items-center justify-between gap-2 text-[11.5px]">
-              <span class="rounded-full bg-surface-container px-2 py-0.5 text-[10.5px] font-medium text-on-surface-variant">
-                {{ run.trigger_type === "manual" ? "手动触发" : "定时排程" }}
-              </span>
+            <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11.5px]">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="rounded-full bg-surface-container px-2 py-0.5 text-[10.5px] font-medium text-on-surface-variant">
+                  {{ run.trigger_type === "manual" ? "手动触发" : "定时排程" }}
+                </span>
+                <RunBatchBadge :run="run" />
+                <RunScheduleWait :run="run" class="text-[10.5px] font-medium opacity-75" />
+              </div>
               <span class="tabular font-mono">
                 扫描 {{ run.messages_seen.toLocaleString() }} ·
                 <span class="font-bold text-primary">+{{ run.messages_inserted.toLocaleString() }}</span>

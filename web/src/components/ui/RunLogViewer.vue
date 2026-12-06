@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Layers,
   RefreshCw,
   Search,
   Terminal,
@@ -22,8 +23,11 @@ import {
   LOG_LEVEL_OPTIONS,
   formatLogsForCopy,
   logLevelLabel,
+  runCollectionBatch,
+  runScheduleWait,
   type LogLevelFilter,
 } from "../../runs";
+import RunBatchBadge from "./RunBatchBadge.vue";
 import StatusPill from "./StatusPill.vue";
 
 const props = withDefaults(
@@ -77,6 +81,19 @@ const displayStatus = computed(() =>
 const startInfo = computed(() =>
   props.run ? runStartDisplay(props.run, props.timeZone) : null,
 );
+
+const collectionBatch = computed(() => (props.run ? runCollectionBatch(props.run) : null));
+
+// A batch id is only written for merged runs spanning two or more channels;
+// those runs receive the double-counting caveat.
+const sharedCollection = computed(() => !!collectionBatch.value);
+
+const sharedCollectionSize = computed(() => {
+  const size = collectionBatch.value?.size;
+  return size === null || size === undefined ? "同账号的多个通道" : `本批次共 ${size} 个通道`;
+});
+
+const scheduleWait = computed(() => (props.run ? runScheduleWait(props.run) : null));
 
 const normalizedLogs = computed(() =>
   props.logs.flatMap((log) => {
@@ -160,11 +177,19 @@ onUnmounted(() => window.clearTimeout(copiedTimer));
               :pulse="run.status === 'running'"
               size="xs"
             />
+            <RunBatchBadge :run="run" />
           </div>
           <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-on-surface-variant">
             <span class="tabular">开始：{{ startInfo?.primary }}</span>
             <span v-if="startInfo?.secondary" class="tabular">{{ startInfo.secondary }}</span>
             <span class="tabular">耗时：{{ formatDuration(run.duration_ms) }}</span>
+            <span
+              v-if="scheduleWait"
+              class="tabular"
+              :title="scheduleWait.title"
+            >
+              调度等待：{{ scheduleWait.label }}
+            </span>
             <span class="tabular font-mono">
               扫描 {{ run.messages_seen.toLocaleString() }} · 新增 +{{ run.messages_inserted.toLocaleString() }}
             </span>
@@ -204,6 +229,23 @@ onUnmounted(() => window.clearTimeout(copiedTimer));
       >
         <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
         <span class="min-w-0 break-words">运行异常：{{ visibleError }}</span>
+      </div>
+
+      <!-- Same-account merged collection context (never exposes sibling channels) -->
+      <div
+        v-if="sharedCollection"
+        role="note"
+        aria-label="同账号合并采集说明"
+        class="flex shrink-0 items-start gap-2.5 border-b border-outline-variant/50 bg-info-container/55 px-4 py-2.5 text-[12px] leading-relaxed text-on-info-container lg:px-6"
+      >
+        <Layers class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <div class="min-w-0">
+          <span class="font-semibold">共享本次账号采集</span>
+          <span class="opacity-90"> · {{ sharedCollectionSize }}</span>
+          <p class="mt-0.5 opacity-90">
+            同一会话的新增量可能计入多个通道，不能把各通道新增数相加作为全库增量。
+          </p>
+        </div>
       </div>
 
       <!-- Filter Strip -->
