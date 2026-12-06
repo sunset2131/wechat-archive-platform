@@ -39,9 +39,10 @@ def test_partial_unique_indexes_exist(db):
 
 def test_bootstrap_is_idempotent(db):
     ensure_bootstrap_data()
+    admins = db.execute(text("SELECT id, username FROM admin_users ORDER BY id")).all()
+    assert admins
     ensure_bootstrap_data()
-    admin_count = db.execute(text("SELECT COUNT(*) FROM admin_users")).scalar_one()
-    assert admin_count == 1
+    assert db.execute(text("SELECT id, username FROM admin_users ORDER BY id")).all() == admins
     notification_count = db.execute(
         text("SELECT COUNT(*) FROM notification_settings")
     ).scalar_one()

@@ -17,6 +17,7 @@ from .db.session import session_scope
 from .logging import get_logger, setup_logging
 from .api.channel_api import router as channel_api_router
 from .api.channel_ports import ChannelPortManager, clear_removed_port_hints
+from .api.exports import router as exports_router
 from .api.reader import router as reader_router
 from .api.routes import router as api_router
 from .services.bootstrap import ensure_bootstrap_data
@@ -117,6 +118,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="WeChat Archive", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
+    app.include_router(exports_router)
     app.include_router(reader_router)
     app.include_router(channel_api_router)
 

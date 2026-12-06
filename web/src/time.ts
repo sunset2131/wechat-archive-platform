@@ -222,3 +222,114 @@ export function runStartDisplay(
     waiting: false,
   };
 }
+
+function zonedWallClockAsUtcMs(instantMs: number, timeZone: string): number {
+  const parts = dateParts(new Date(instantMs), timeZone, true);
+  const year = Number(part(parts, "year"));
+  const month = Number(part(parts, "month"));
+  const day = Number(part(parts, "day"));
+  const rawHour = Number(part(parts, "hour"));
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(part(parts, "minute"));
+  const second = Number(part(parts, "second"));
+  return Date.UTC(year, month - 1, day, hour, minute, second);
+}
+
+function formatOffsetMs(offsetMs: number): string {
+  const sign = offsetMs >= 0 ? "+" : "-";
+  const totalMinutes = Math.round(Math.abs(offsetMs) / 60_000);
+  const hours = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
+  const minutes = String(totalMinutes % 60).padStart(2, "0");
+  return `${sign}${hours}:${minutes}`;
+}
+
+/** Numeric ISO 8601 offset for `value` in `timeZone`, e.g. `+08:00`, `+00:00`, `-05:00`. */
+export function formatZoneOffset(
+  value: string | Date | number = Date.now(),
+  timeZone?: string | null,
+): string {
+  const rawMs =
+    typeof value === "number"
+      ? value
+      : value instanceof Date
+        ? value.getTime()
+        : parse(value)?.getTime() ?? Date.now();
+  const wholeSecMs = Math.floor(rawMs / 1000) * 1000;
+  const safe = safeTimeZone(timeZone);
+  const offsetMs = zonedWallClockAsUtcMs(wholeSecMs, safe) - wholeSecMs;
+  return formatOffsetMs(offsetMs);
+}
+
+/** Human-readable conversion timezone label shown beside date inputs, e.g. `Asia/Shanghai (UTC+08:00)`. */
+export function timeZoneDisplayLabel(
+  timeZone?: string | null,
+  referenceDate: Date | number = Date.now(),
+): string {
+  const safe = safeTimeZone(timeZone);
+  const offset = formatZoneOffset(referenceDate, safe);
+  return `${safe} (UTC${offset})`;
+}
+
+export type ZonedIsoResult =
+  | { ok: true; iso: string; offset: string; timeZone: string }
+  | { ok: false; error: string };
+
+const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+/**
+ * Convert a `datetime-local` wall-clock value (`YYYY-MM-DDTHH:mm[:ss]`) into an
+ * explicit offset ISO 8601 string in `timeZone`, never relying on browser local timezone.
+ */
+export function localDateTimeToZonedIso(
+  localValue: string,
+  timeZone?: string | null,
+): ZonedIsoResult {
+  const trimmed = localValue.trim();
+  const match = LOCAL_DATETIME_RE.exec(trimmed);
+  if (!match) {
+    return { ok: false, error: "时间格式无效，请重新选择日期与时间" };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] || "0");
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return { ok: false, error: "时间数值超出有效范围" };
+  }
+  const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const checkDate = new Date(wallUtcMs);
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() + 1 !== month ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return { ok: false, error: "日期不存在，请检查月份与天数" };
+  }
+
+  const safe = safeTimeZone(timeZone);
+  const offset1 = zonedWallClockAsUtcMs(wallUtcMs, safe) - wallUtcMs;
+  const candidate1 = wallUtcMs - offset1;
+  const offset2 = zonedWallClockAsUtcMs(candidate1, safe) - candidate1;
+  const candidate2 = wallUtcMs - offset2;
+
+  let resolvedInstant = candidate2;
+  let resolvedOffset = offset2;
+  if (zonedWallClockAsUtcMs(resolvedInstant, safe) !== wallUtcMs) {
+    if (zonedWallClockAsUtcMs(candidate1, safe) === wallUtcMs) {
+      resolvedInstant = candidate1;
+      resolvedOffset = offset1;
+    } else {
+      return {
+        ok: false,
+        error: `该时间在时区 ${safe} 的夏令时切换间隙中不存在，请调整时间`,
+      };
+    }
+  }
+
+  const offset = formatOffsetMs(resolvedOffset);
+  const iso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${String(second).padStart(2, "0")}${offset}`;
+  return { ok: true, iso, offset, timeZone: safe };
+}

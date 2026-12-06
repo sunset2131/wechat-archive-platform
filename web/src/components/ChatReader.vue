@@ -14,8 +14,10 @@ import {
   ArrowDown,
   Check,
   Copy,
+  Download,
   FileText,
   Film,
+  Filter,
   Image as ImageIcon,
   Info,
   Link2,
@@ -24,24 +26,35 @@ import {
   Mic,
   Quote,
   RefreshCw,
-  Search,
   Smile,
   X,
 } from "lucide-vue-next";
 import { api } from "../api";
-import type { Conversation, Message } from "../types";
+import type { Conversation, Message, MessageFilterParams, MessagePage } from "../types";
 import {
   buildChatRows,
   canRequestOlder,
   classifyMessage,
   computeRestoredScrollTop,
-  filterLoadedMessages,
   isSystemMessage,
   mergeMessages,
   selectAnchorMessage,
   senderAvatarClass,
   type MessageVisualKind,
 } from "../chat";
+import {
+  buildMessagesQueryParams,
+  cloneFilterDraft,
+  countActiveMessageFilters,
+  createEmptyFilterDraft,
+  describeMessageFilters,
+  hasActiveMessageFilters,
+  hasDraftFilterValues,
+  normalizeMessageFilters,
+  serializeMessageFilters,
+  type MessageFilterDraft,
+  type SenderSuggestion,
+} from "../messageFilters";
 import { copyText } from "../clipboard";
 import { formatAbsolute, formatClock } from "../time";
 import { useUi } from "../stores/ui";
@@ -54,6 +67,7 @@ import {
 } from "../media";
 import ChatMediaCard from "./ChatMediaCard.vue";
 import ImageLightbox from "./ImageLightbox.vue";
+import MessageFilterForm from "./MessageFilterForm.vue";
 
 const props = defineProps<{
   channelId: number;
@@ -61,12 +75,10 @@ const props = defineProps<{
   timezone?: string;
 }>();
 
-interface MessagePage {
-  messages: Message[];
-  has_more: boolean;
-  next_before_id: number | null;
-  next_before_time: string | null;
-}
+const emit = defineEmits<{
+  "filters-change": [payload: { draft: MessageFilterDraft; filters: MessageFilterParams }];
+  "open-export": [];
+}>();
 
 interface ViewportAnchor {
   messageId: number;
@@ -74,7 +86,7 @@ interface ViewportAnchor {
 }
 
 const PAGE_SIZE = 50;
-const STATUS_BAR_HEIGHT = 44;
+const STATUS_BAR_HEIGHT = 48;
 const LOAD_THRESHOLD_PX = 160;
 const BOTTOM_FAB_THRESHOLD_PX = 260;
 
@@ -92,7 +104,10 @@ const scroller = ref<HTMLElement | null>(null);
 const viewportTop = ref(0);
 
 const filterOpen = ref(false);
-const filterQuery = ref("");
+const filterDraft = ref<MessageFilterDraft>(createEmptyFilterDraft());
+const appliedDraft = ref<MessageFilterDraft>(createEmptyFilterDraft());
+const appliedFilters = ref<MessageFilterParams>({});
+const filterValidationError = ref("");
 const showScrollBottom = ref(false);
 const copiedId = ref<number | null>(null);
 const expandedMetaId = ref<number | null>(null);
@@ -107,10 +122,32 @@ let copyResetTimer: number | undefined;
 let restoringAnchor = false;
 let userScrolledDuringRestore = false;
 
-const isFiltering = computed(() => filterQuery.value.trim().length > 0);
-const visibleMessages = computed(() =>
-  isFiltering.value ? filterLoadedMessages(messages.value, filterQuery.value) : messages.value,
+const hasActiveFilters = computed(() => hasActiveMessageFilters(appliedFilters.value));
+const activeFilterCount = computed(() => countActiveMessageFilters(appliedFilters.value));
+const activeFilterBadges = computed(() =>
+  describeMessageFilters(appliedFilters.value, props.timezone),
 );
+const appliedFilterSignature = computed(() => serializeMessageFilters(appliedFilters.value));
+const hasDraftOrAppliedFilters = computed(
+  () => hasActiveFilters.value || hasDraftFilterValues(filterDraft.value),
+);
+
+const senderSuggestions = computed<SenderSuggestion[]>(() => {
+  const byUsername = new Map<string, string>();
+  for (const msg of messages.value) {
+    const username = (msg.sender_username || "").trim();
+    if (!username) continue;
+    const displayName = (msg.sender_display_name || "").trim();
+    if (!byUsername.has(username) || (displayName && !byUsername.get(username))) {
+      byUsername.set(username, displayName);
+    }
+  }
+  return Array.from(byUsername.entries())
+    .map(([username, displayName]) => ({ username, displayName }))
+    .sort((a, b) => (a.displayName || a.username).localeCompare(b.displayName || b.username, "zh-CN"));
+});
+
+const visibleMessages = computed(() => messages.value);
 const listRows = computed(() =>
   buildChatRows(visibleMessages.value, props.timezone).filter((row) => row.kind !== "status"),
 );
@@ -176,6 +213,25 @@ function closeLightbox() {
   lightboxActiveKey.value = null;
 }
 
+function toggleFilterPanel() {
+  filterValidationError.value = "";
+  filterOpen.value = !filterOpen.value;
+}
+
+function emitFiltersChange() {
+  emit("filters-change", {
+    draft: cloneFilterDraft(appliedDraft.value),
+    filters: { ...appliedFilters.value },
+  });
+}
+
+function updateFilterDraft(nextDraft: MessageFilterDraft) {
+  filterDraft.value = nextDraft;
+  if (filterValidationError.value) {
+    filterValidationError.value = "";
+  }
+}
+
 const virtualizer = useVirtualizer(
   computed(() => {
     const items = listRows.value;
@@ -184,14 +240,14 @@ const virtualizer = useVirtualizer(
       getScrollElement: () => scroller.value,
       estimateSize: (index: number) => {
         const row = items[index];
-        if (!row || row.kind === "date") return 46;
+        if (!row || row.kind === "date") return 48;
         return estimateMessageRowHeight(row.message, row.grouped);
       },
       getItemKey: (index: number) => items[index]?.key ?? index,
       overscan: 10,
       scrollMargin: STATUS_BAR_HEIGHT,
       paddingStart: 12,
-      paddingEnd: 20,
+      paddingEnd: 24,
     };
   }),
 );
@@ -254,7 +310,6 @@ async function scrollToLatest(token: number) {
   await nextTick();
   await nextFrame();
   if (token !== loadToken) return;
-  // Re-pin to bottom after the last visible bubbles finish real height measurement.
   virtualizer.value.scrollToEnd({ behavior: "instant" });
   if (scroller.value) {
     scroller.value.scrollTop = scroller.value.scrollHeight;
@@ -275,8 +330,6 @@ function captureViewportAnchor(): ViewportAnchor | null {
   const currentTop = scrollEl.scrollTop;
   const scrollerRect = scrollEl.getBoundingClientRect();
 
-  // Prefer actual mounted DOM message elements sorted by list index so real
-  // rendered geometry is preserved without estimate drift.
   const mounted = Array.from(scrollEl.querySelectorAll<HTMLElement>("[data-message-id]")).sort(
     (a, b) => Number(a.dataset.index ?? 0) - Number(b.dataset.index ?? 0),
   );
@@ -296,7 +349,6 @@ function captureViewportAnchor(): ViewportAnchor | null {
   const fromDom = selectAnchorMessage(domCandidates, currentTop);
   if (fromDom) return fromDom;
 
-  // Fallback to virtual item measurements when DOM elements aren't mounted yet.
   const virtualCandidates = virtualRows.value
     .map((item) =>
       item.row?.kind === "message"
@@ -346,8 +398,6 @@ async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key:
   restoringAnchor = true;
   userScrolledDuringRestore = false;
   try {
-    // Wait for Vue to commit the new container height (totalSize) to the DOM first
-    // so setting scrollTop is never clamped by the previous shorter scrollHeight.
     await nextTick();
     if (token !== loadToken || conversationKey() !== key || !scroller.value) return;
 
@@ -361,8 +411,6 @@ async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key:
     scrollEl.scrollTop = targetScrollTop;
     virtualizer.value.scrollToOffset(targetScrollTop, { behavior: "instant" });
 
-    // Let Vue mount the virtual items around the anchor and measure them, then
-    // fine-tune to exact pixel alignment using the real DOM bounding rect.
     await nextTick();
     if (token !== loadToken || conversationKey() !== key || !scroller.value) return;
     if (!userScrolledDuringRestore) {
@@ -385,10 +433,8 @@ async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key:
   }
 }
 
-async function load() {
-  const key = conversationKey();
-  const conversationId = props.conversation?.id;
-  const token = ++loadToken;
+function resetStreamState() {
+  loadToken += 1;
   initialAbort?.abort();
   initialAbort = null;
   historyAbort?.abort();
@@ -399,56 +445,136 @@ async function load() {
   ready.value = false;
   restoringAnchor = false;
   userScrolledDuringRestore = false;
-  filterQuery.value = "";
-  filterOpen.value = false;
   expandedMetaId.value = null;
   closeLightbox();
   showScrollBottom.value = false;
   lastScrollTop = 0;
   viewportTop.value = 0;
-
-  if (!conversationId) {
-    messages.value = [];
-    hasMore.value = false;
-    nextBeforeId.value = null;
-    nextBeforeTime.value = null;
-    initialLoading.value = false;
-    return;
-  }
-
   messages.value = [];
   hasMore.value = false;
   nextBeforeId.value = null;
   nextBeforeTime.value = null;
+  if (scroller.value) {
+    scroller.value.scrollTop = 0;
+  }
+  virtualizer.value.scrollToOffset(0, { behavior: "instant" });
+  virtualizer.value.measure();
+  return loadToken;
+}
+
+async function fetchInitialPage() {
+  const key = conversationKey();
+  const conversationId = props.conversation?.id;
+  const token = resetStreamState();
+  const filterSignature = appliedFilterSignature.value;
+
+  if (!conversationId) {
+    initialLoading.value = false;
+    return;
+  }
+
   initialLoading.value = true;
   const controller = new AbortController();
   initialAbort = controller;
-  const params = new URLSearchParams({
-    conversation_id: String(conversationId),
-    limit: String(PAGE_SIZE),
+  const params = buildMessagesQueryParams({
+    conversationId,
+    limit: PAGE_SIZE,
+    filters: appliedFilters.value,
   });
   try {
     const page = await api<MessagePage>(`/channels/${props.channelId}/messages?${params}`, {
       signal: controller.signal,
     });
-    if (controller.signal.aborted || token !== loadToken || conversationKey() !== key) return;
+    if (
+      controller.signal.aborted ||
+      token !== loadToken ||
+      conversationKey() !== key ||
+      appliedFilterSignature.value !== filterSignature
+    ) {
+      return;
+    }
     messages.value = mergeMessages([], page.messages);
     applyPage(page);
     initialLoading.value = false;
     await scrollToLatest(token);
-    if (token !== loadToken || conversationKey() !== key) return;
+    if (
+      token !== loadToken ||
+      conversationKey() !== key ||
+      appliedFilterSignature.value !== filterSignature
+    ) {
+      return;
+    }
     ready.value = true;
   } catch (e) {
     if (controller.signal.aborted || token !== loadToken) return;
+    if (conversationKey() !== key || appliedFilterSignature.value !== filterSignature) return;
     initialError.value = (e as Error).message;
   } finally {
     if (token === loadToken) initialLoading.value = false;
   }
 }
 
+async function load() {
+  await fetchInitialPage();
+}
+
+function resetFiltersAndLoad() {
+  filterDraft.value = createEmptyFilterDraft();
+  appliedDraft.value = createEmptyFilterDraft();
+  appliedFilters.value = {};
+  filterValidationError.value = "";
+  filterOpen.value = false;
+  emitFiltersChange();
+  void fetchInitialPage();
+}
+
+function applyArchiveFilters() {
+  const normalized = normalizeMessageFilters(filterDraft.value, props.timezone);
+  if (!normalized.ok) {
+    filterValidationError.value = normalized.error;
+    return;
+  }
+  filterValidationError.value = "";
+  appliedFilters.value = normalized.filters;
+  appliedDraft.value = cloneFilterDraft(filterDraft.value);
+  emitFiltersChange();
+  void fetchInitialPage();
+}
+
+function clearArchiveFilters(closePanel = false) {
+  const hadActive = hasActiveFilters.value;
+  filterDraft.value = createEmptyFilterDraft();
+  appliedDraft.value = createEmptyFilterDraft();
+  appliedFilters.value = {};
+  filterValidationError.value = "";
+  if (closePanel) filterOpen.value = false;
+  emitFiltersChange();
+  if (hadActive) {
+    void fetchInitialPage();
+  }
+}
+
+function removeFilterCriterion(key: keyof MessageFilterParams) {
+  filterDraft.value = {
+    ...filterDraft.value,
+    [key]: "",
+  };
+  applyArchiveFilters();
+}
+
+function filterBySenderUsername(username: string) {
+  const trimmed = username.trim();
+  if (!trimmed) return;
+  filterDraft.value = {
+    ...filterDraft.value,
+    sender_username: trimmed,
+  };
+  filterOpen.value = true;
+  applyArchiveFilters();
+}
+
 async function loadOlder() {
   if (
-    isFiltering.value ||
     restoringAnchor ||
     !props.conversation ||
     nextBeforeId.value === null ||
@@ -466,17 +592,19 @@ async function loadOlder() {
   const key = conversationKey();
   const conversationId = props.conversation.id;
   const token = loadToken;
+  const filterSignature = appliedFilterSignature.value;
   historyLoading.value = true;
   historyError.value = "";
   if (!scroller.value) {
     historyLoading.value = false;
     return;
   }
-  const params = new URLSearchParams({
-    conversation_id: String(conversationId),
-    limit: String(PAGE_SIZE),
-    before_id: String(nextBeforeId.value),
-    before_time: nextBeforeTime.value,
+  const params = buildMessagesQueryParams({
+    conversationId,
+    limit: PAGE_SIZE,
+    beforeId: nextBeforeId.value,
+    beforeTime: nextBeforeTime.value,
+    filters: appliedFilters.value,
   });
   const controller = new AbortController();
   historyAbort = controller;
@@ -489,14 +617,12 @@ async function loadOlder() {
       controller.signal.aborted ||
       token !== loadToken ||
       conversationKey() !== key ||
-      props.conversation?.id !== conversationId
+      props.conversation?.id !== conversationId ||
+      appliedFilterSignature.value !== filterSignature
     ) {
       return;
     }
 
-    // Capture the user's current anchor message right before prepending so
-    // even if they kept scrolling during a slow network request, their view
-    // stays pinned on the exact same message after older history is inserted.
     const anchor = captureViewportAnchor();
     const prevCount = messages.value.length;
     const merged = mergeMessages(messages.value, page.messages);
@@ -511,7 +637,7 @@ async function loadOlder() {
     }
   } catch (e) {
     if (controller.signal.aborted || token !== loadToken) return;
-    if (conversationKey() !== key) return;
+    if (conversationKey() !== key || appliedFilterSignature.value !== filterSignature) return;
     historyError.value = (e as Error).message;
   } finally {
     if (token === loadToken) historyLoading.value = false;
@@ -588,17 +714,9 @@ function kindIcon(kind: MessageVisualKind) {
   return null;
 }
 
-watch(isFiltering, async () => {
-  await nextTick();
-  const top = scroller.value?.scrollTop ?? 0;
-  lastScrollTop = top;
-  viewportTop.value = top;
-  updateBottomIndicator();
-});
-
 watch(
   () => [props.channelId, props.conversation?.id] as const,
-  load,
+  resetFiltersAndLoad,
   { immediate: true },
 );
 
@@ -609,179 +727,307 @@ onUnmounted(() => {
   historyAbort?.abort();
 });
 
-defineExpose({ reload: load });
+defineExpose({
+  reload: load,
+  getActiveFilterState: () => ({
+    draft: cloneFilterDraft(appliedDraft.value),
+    filters: { ...appliedFilters.value },
+  }),
+});
 </script>
 
 <template>
-  <div class="relative flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
+  <div class="relative flex h-full min-h-0 flex-col overflow-hidden bg-surface">
     <!-- Conversation Header -->
-    <div class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4 py-2.5">
+    <div class="flex shrink-0 items-center justify-between gap-3 border-b border-outline-variant/50 bg-surface-lowest px-4 py-3 sm:px-5">
       <div class="min-w-0">
         <div class="flex items-center gap-2">
-          <h3 class="truncate text-sm font-semibold text-ink">
+          <h3 class="md-title-md truncate text-on-surface">
             {{ conversation?.display_name || "选择一个会话开始阅读" }}
           </h3>
           <span
             v-if="conversation"
-            class="shrink-0 rounded-md border border-line bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-2"
+            class="shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+            :class="
+              conversation.is_group
+                ? 'bg-tertiary-container text-on-tertiary-container'
+                : 'bg-secondary-container text-on-secondary-container'
+            "
           >
             {{ conversation.is_group ? "群聊" : "私聊" }}
           </span>
         </div>
-        <div v-if="conversation" class="mt-0.5 flex items-center gap-2 text-[11px] text-ink-3">
-          <span class="truncate font-mono">{{ conversation.username }}</span>
+        <div v-if="conversation" class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-on-surface-variant">
+          <span class="max-w-[200px] truncate font-mono">{{ conversation.username }}</span>
           <span>·</span>
           <span class="tabular shrink-0">已载入 {{ messages.length.toLocaleString() }} 条</span>
           <span>·</span>
-          <span class="shrink-0">{{ timezone || "Asia/Shanghai" }}</span>
+          <span class="shrink-0 font-mono text-[11px]">{{ timezone || "Asia/Shanghai" }}</span>
         </div>
       </div>
 
       <div v-if="conversation" class="flex shrink-0 items-center gap-1.5">
-        <div v-if="filterOpen" class="relative flex items-center">
-          <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-3" />
-          <input
-            v-model="filterQuery"
-            class="wa-input-sm w-44 pl-7 pr-7 sm:w-56"
-            placeholder="筛选已加载消息或发送者..."
-          />
-          <button
-            type="button"
-            class="absolute right-1.5 rounded p-0.5 text-ink-3 hover:text-ink"
-            aria-label="关闭筛选"
-            @click="
-              filterQuery = '';
-              filterOpen = false;
-            "
-          >
-            <X class="h-3.5 w-3.5" />
-          </button>
-        </div>
         <button
-          v-else
           type="button"
-          class="wa-btn-ghost px-2 py-1"
-          title="在已加载消息中快速筛选"
-          @click="filterOpen = true"
+          class="md-btn-sm"
+          :class="filterOpen || hasActiveFilters ? 'md-btn-tonal' : 'md-btn-subtle'"
+          :aria-expanded="filterOpen"
+          aria-controls="chat-archive-filter-panel"
+          title="按正文、发送者、类型与时间范围在服务端筛选归档消息"
+          @click="toggleFilterPanel"
         >
-          <Search class="h-3.5 w-3.5" />
-          <span class="hidden sm:inline">页内筛选</span>
+          <Filter class="h-3.5 w-3.5" />
+          <span>筛选归档</span>
+          <span
+            v-if="activeFilterCount > 0"
+            class="tabular rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] font-bold text-on-primary"
+          >
+            {{ activeFilterCount }}
+          </span>
+        </button>
+
+        <button
+          v-if="hasActiveFilters"
+          type="button"
+          class="md-btn-text md-btn-sm"
+          title="清除当前服务端筛选条件"
+          @click="clearArchiveFilters(false)"
+        >
+          <X class="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">清除</span>
         </button>
 
         <button
           type="button"
-          class="wa-btn-ghost px-2 py-1"
+          class="md-icon-btn h-8 w-8"
           title="重新加载最新消息"
+          aria-label="重新加载最新消息"
           :disabled="initialLoading"
           @click="load"
         >
-          <RefreshCw class="h-3.5 w-3.5" :class="initialLoading ? 'animate-spin' : ''" />
+          <RefreshCw class="h-4 w-4" :class="initialLoading ? 'animate-spin' : ''" />
         </button>
       </div>
     </div>
 
-    <!-- Active Local Filter Banner -->
-    <div
-      v-if="isFiltering"
-      class="flex shrink-0 items-center justify-between border-b border-accent/20 bg-accent/10 px-4 py-1.5 text-[11px] text-accent"
+    <!-- Collapsible Server-Side Archive Filter Panel -->
+    <form
+      v-if="conversation && filterOpen"
+      id="chat-archive-filter-panel"
+      class="shrink-0 border-b border-outline-variant/55 bg-surface-low px-4 py-3.5 sm:px-5"
+      @submit.prevent="applyArchiveFilters"
     >
-      <span>
-        当前仅在已加载的 <strong class="tabular">{{ messages.length }}</strong> 条消息中筛选：命中
-        <strong class="tabular">{{ visibleMessages.length }}</strong> 条（清空筛选可继续上滑加载更早历史）
-      </span>
-      <button type="button" class="font-medium underline" @click="filterQuery = ''">清空</button>
-    </div>
-
-    <!-- Floating Date Pill -->
-    <Transition name="fade">
-      <div
-        v-if="floatingDate && messages.length && !initialLoading"
-        class="pointer-events-none absolute left-1/2 top-14 z-10 -translate-x-1/2"
-      >
-        <div
-          class="rounded-full border border-line bg-elevated/90 px-3 py-0.5 text-[11px] font-medium text-ink-2 shadow-hairline backdrop-blur"
-        >
-          {{ floatingDate }}
+      <MessageFilterForm
+        :model-value="filterDraft"
+        :timezone="timezone"
+        :sender-suggestions="senderSuggestions"
+        :disabled="initialLoading"
+        :validation-error="filterValidationError"
+        compact
+        id-prefix="chat-archive-filter"
+        @update:model-value="updateFilterDraft"
+      />
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <span class="text-[11.5px] text-on-surface-variant">
+          服务端逐页返回全部匹配归档；切换条件将重置游标与滚动位置。
+        </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            v-if="hasDraftOrAppliedFilters"
+            type="button"
+            class="md-btn-text md-btn-sm"
+            :disabled="initialLoading"
+            @click="clearArchiveFilters(false)"
+          >
+            清除筛选
+          </button>
+          <button
+            type="button"
+            class="md-btn-subtle md-btn-sm"
+            @click="filterOpen = false"
+          >
+            收起
+          </button>
+          <button
+            type="submit"
+            class="md-btn-filled md-btn-sm"
+            :disabled="initialLoading"
+          >
+            <Filter class="h-3.5 w-3.5" />
+            应用筛选
+          </button>
         </div>
       </div>
-    </Transition>
+    </form>
 
-    <!-- Virtual Scroll Area -->
+    <!-- Active Server-Side Filter Summary Banner -->
     <div
-      ref="scroller"
-      class="archive-canvas-dots relative flex-1 overflow-y-auto px-4 scroll-thin [overflow-anchor:none] sm:px-6"
-      tabindex="0"
-      aria-label="归档消息流"
-      @scroll.passive="onScroll"
-      @wheel.passive="onWheel"
-      @touchstart.passive="onTouchStart"
-      @keydown.up="loadAtTop"
-      @keydown.page-up="loadAtTop"
-      @keydown.home="loadAtTop"
+      v-if="conversation && hasActiveFilters"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-secondary-container/75 px-4 py-2 text-[12px] text-on-secondary-container sm:px-5"
     >
-      <div v-if="initialLoading" class="flex h-full flex-col items-center justify-center gap-2.5">
-        <span class="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
-        <span class="text-xs text-ink-3">正在加载归档消息...</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span class="font-semibold">已启用服务端归档筛选：</span>
+        <span
+          v-for="badge in activeFilterBadges"
+          :key="badge.key"
+          class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-0.5 text-[11px] font-medium text-on-surface shadow-m3-1"
+        >
+          <span class="text-on-surface-variant">{{ badge.label }}:</span>
+          <span class="max-w-[180px] truncate font-mono">{{ badge.value }}</span>
+          <button
+            type="button"
+            class="ml-0.5 rounded-full p-0.5 text-on-surface-variant hover:bg-on-surface/10 hover:text-on-surface"
+            :aria-label="`移除筛选条件 ${badge.label}`"
+            @click="removeFilterCriterion(badge.key)"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </span>
+        <span class="tabular text-[11.5px] opacity-80">
+          （当前已载入 {{ messages.length.toLocaleString() }} 条{{ hasMore ? "，上滑可继续翻页" : "" }}）
+        </span>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-1 text-[11.5px] font-semibold text-primary transition-colors hover:bg-surface-lowest"
+          @click="emit('open-export')"
+        >
+          <Download class="h-3 w-3" />
+          导出此筛选范围
+        </button>
+        <button
+          type="button"
+          class="font-bold text-primary hover:underline"
+          @click="clearArchiveFilters(true)"
+        >
+          清除全部
+        </button>
+      </div>
+    </div>
+
+    <!-- Message Viewport Wrapper (anchors floating date pill & scroll FAB accurately below header) -->
+    <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <!-- Floating Date Pill -->
+      <Transition name="m3-fade">
+        <div
+          v-if="floatingDate && messages.length && !initialLoading"
+          class="pointer-events-none absolute left-1/2 top-2.5 z-10 -translate-x-1/2"
+        >
+          <div
+            class="rounded-full bg-surface-high/95 px-3.5 py-1 text-[11.5px] font-semibold text-on-surface-variant shadow-m3-1 backdrop-blur"
+          >
+            {{ floatingDate }}
+          </div>
+        </div>
+      </Transition>
+
+      <!-- Virtual Scroll Message Area -->
+      <div
+        ref="scroller"
+        class="m3-chat-canvas relative flex-1 overflow-x-hidden overflow-y-auto px-3.5 scroll-thin [overflow-anchor:none] sm:px-6"
+        tabindex="0"
+        aria-label="归档消息流"
+        @scroll.passive="onScroll"
+        @wheel.passive="onWheel"
+        @touchstart.passive="onTouchStart"
+        @keydown.up="loadAtTop"
+        @keydown.page-up="loadAtTop"
+        @keydown.home="loadAtTop"
+      >
+      <!-- Initial Loading -->
+      <div v-if="initialLoading" class="flex h-full flex-col items-center justify-center gap-3">
+        <span class="h-6 w-6 animate-spin rounded-full border-2 border-outline-variant border-t-primary" />
+        <span class="text-[13px] text-on-surface-variant">正在加载归档消息...</span>
       </div>
 
+      <!-- Initial Error -->
       <div
         v-else-if="initialError"
-        class="flex h-full flex-col items-center justify-center gap-3 text-center"
+        class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
       >
-        <AlertCircle class="h-6 w-6 text-danger" />
-        <div class="text-xs text-danger">消息加载失败：{{ initialError }}</div>
-        <button type="button" class="wa-btn" @click="load">
+        <div class="flex h-12 w-12 items-center justify-center rounded-[16px] bg-error-container text-on-error-container">
+          <AlertCircle class="h-6 w-6" />
+        </div>
+        <div class="text-[13.5px] font-semibold text-error">消息加载失败：{{ initialError }}</div>
+        <button type="button" class="md-btn-tonal md-btn-sm" @click="load">
           <RefreshCw class="h-3.5 w-3.5" />
           重试
         </button>
       </div>
 
+      <!-- No Conversation Selected -->
       <div
         v-else-if="!conversation"
-        class="flex h-full flex-col items-center justify-center gap-2 text-center text-ink-3"
+        class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-on-surface-variant"
       >
-        <MessageSquare class="h-7 w-7 opacity-40" />
-        <div class="text-xs">从左侧白名单选择一个会话查看归档记录</div>
+        <div class="flex h-14 w-14 items-center justify-center rounded-[20px] bg-surface-container">
+          <MessageSquare class="h-6 w-6" />
+        </div>
+        <div class="md-title-sm text-on-surface">从白名单中选择会话</div>
+        <p class="md-body-sm max-w-xs text-on-surface-variant">
+          选择任意群聊或私聊会话即可按时间线浏览归档消息与图片。
+        </p>
       </div>
 
+      <!-- Empty Messages -->
       <div
         v-else-if="!visibleMessages.length"
-        class="flex h-full flex-col items-center justify-center gap-2 text-center text-ink-3"
+        class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-on-surface-variant"
       >
-        <MessageSquare class="h-7 w-7 opacity-40" />
-        <div class="text-xs">
-          {{ isFiltering ? "当前已加载消息中没有匹配项" : "该会话暂无归档消息" }}
+        <div class="flex h-14 w-14 items-center justify-center rounded-[20px] bg-surface-container">
+          <MessageSquare class="h-6 w-6" />
+        </div>
+        <div class="md-title-sm text-on-surface">
+          {{ hasActiveFilters ? "当前筛选条件下没有匹配的归档消息" : "该会话暂无归档消息" }}
+        </div>
+        <p v-if="hasActiveFilters" class="md-body-sm max-w-sm text-on-surface-variant">
+          可放宽正文关键词、发送者用户名、消息类型或时间范围后重试。
+        </p>
+        <div v-if="hasActiveFilters" class="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            class="md-btn-tonal md-btn-sm"
+            @click="clearArchiveFilters(true)"
+          >
+            清除筛选
+          </button>
+          <button
+            v-if="!filterOpen"
+            type="button"
+            class="md-btn-subtle md-btn-sm"
+            @click="filterOpen = true"
+          >
+            调整筛选条件
+          </button>
         </div>
       </div>
 
       <div v-else class="mx-auto max-w-3xl">
-        <!-- Fixed-Height Top Status Header (kept outside virtualized keys so scroll anchoring targets real messages) -->
-        <div class="flex h-11 items-center justify-center gap-2 text-[11px] text-ink-3">
-          <template v-if="isFiltering">
-            <span>仅显示页内筛选结果</span>
-          </template>
-          <template v-else-if="historyLoading">
-            <Loader2 class="h-3.5 w-3.5 animate-spin text-accent" />
-            <span>正在加载更早归档...</span>
+        <!-- Fixed-Height Top Status Header (48px = STATUS_BAR_HEIGHT) -->
+        <div class="flex h-12 items-center justify-center gap-2 text-[12px] text-on-surface-variant">
+          <template v-if="historyLoading">
+            <Loader2 class="h-4 w-4 animate-spin text-primary" />
+            <span>{{ hasActiveFilters ? "正在加载更早匹配消息..." : "正在加载更早归档..." }}</span>
           </template>
           <template v-else-if="historyError">
-            <span class="text-danger">加载更早消息失败：{{ historyError }}</span>
-            <button type="button" class="wa-btn px-2 py-0.5 text-[11px]" @click="retryOlder">
+            <span class="font-medium text-error">加载更早消息失败：{{ historyError }}</span>
+            <button type="button" class="md-btn-tonal md-btn-sm py-1" @click="retryOlder">
               重试
             </button>
           </template>
           <template v-else-if="!hasMore">
-            <span class="rounded-full border border-line bg-surface px-3 py-0.5 text-[10px]">
-              已到达最早归档消息
+            <span class="rounded-full bg-surface-container px-3.5 py-1 text-[11px] font-medium text-on-surface-variant">
+              {{ hasActiveFilters ? "已到达筛选范围内最早匹配消息" : "已到达最早归档消息" }}
             </span>
           </template>
           <template v-else>
             <button
               type="button"
-              class="rounded-full border border-line bg-surface px-3 py-0.5 text-[10px] text-ink-2 transition-colors hover:border-accent/40 hover:text-accent"
+              class="rounded-full bg-surface-lowest px-3.5 py-1 text-[11.5px] font-semibold text-primary shadow-m3-1 transition-all hover:bg-secondary-container hover:text-on-secondary-container"
               @click="loadOlder"
             >
-              上滑或点击加载更早消息
+              {{ hasActiveFilters ? "上滑或点击加载更早匹配消息" : "上滑或点击加载更早消息" }}
             </button>
           </template>
         </div>
@@ -804,12 +1050,12 @@ defineExpose({ reload: load });
           >
             <!-- Date Separator -->
             <template v-if="item.row?.kind === 'date'">
-              <div class="flex items-center gap-3 py-3.5">
-                <div class="h-px flex-1 bg-line" />
-                <span class="rounded-full bg-subtle px-2.5 py-0.5 text-[10.5px] font-medium text-ink-3">
+              <div class="flex items-center gap-3 py-4">
+                <div class="h-px flex-1 bg-outline-variant/60" />
+                <span class="rounded-full bg-surface-container px-3 py-0.5 text-[11px] font-semibold text-on-surface-variant">
                   {{ item.row.label }}
                 </span>
-                <div class="h-px flex-1 bg-line" />
+                <div class="h-px flex-1 bg-outline-variant/60" />
               </div>
             </template>
 
@@ -818,33 +1064,33 @@ defineExpose({ reload: load });
               <!-- System / Recalled Pill -->
               <div
                 v-if="isSystemMessage(item.row.message)"
-                class="flex justify-center py-2"
+                class="flex justify-center py-2.5"
               >
                 <div
-                  class="max-w-[85%] rounded-full border border-line bg-subtle/90 px-3 py-1 text-center text-[11px] text-ink-3"
+                  class="max-w-[85%] rounded-full bg-surface-container px-3.5 py-1 text-center text-[11.5px] font-medium text-on-surface-variant"
                   :title="formatAbsolute(item.row.message.create_time, { timeZone: timezone, seconds: true })"
                 >
                   {{ classifyMessage(item.row.message).body }}
                 </div>
               </div>
 
-              <!-- Standard / Rich Chat Bubble -->
+              <!-- Standard / Rich M3 Chat Bubble -->
               <div
                 v-else
                 class="group flex items-start gap-2.5"
                 :class="[
                   item.row.message.is_self ? 'flex-row-reverse' : '',
-                  item.row.grouped ? 'pb-1.5' : 'pt-2 pb-1.5',
+                  item.row.grouped ? 'pb-1.5' : 'pt-2.5 pb-1.5',
                 ]"
               >
                 <!-- Avatar or Indent -->
-                <div class="w-8 shrink-0">
+                <div class="w-9 shrink-0">
                   <div
                     v-if="!item.row.grouped"
-                    class="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-semibold"
+                    class="flex h-9 w-9 items-center justify-center rounded-[14px] text-[13px] font-bold"
                     :class="
                       item.row.message.is_self
-                        ? 'border border-accent/25 bg-accent/10 text-accent'
+                        ? 'bg-primary text-on-primary'
                         : senderAvatarClass(item.row.message.sender_username || item.row.message.sender_display_name)
                     "
                   >
@@ -854,19 +1100,19 @@ defineExpose({ reload: load });
 
                 <!-- Bubble Column -->
                 <div
-                  class="flex min-w-0 max-w-[78%] flex-col"
+                  class="flex min-w-0 max-w-[80%] flex-col sm:max-w-[76%]"
                   :class="item.row.message.is_self ? 'items-end' : 'items-start'"
                 >
                   <div
                     v-if="!item.row.grouped"
-                    class="mb-1 flex items-center gap-2 text-[11px] text-ink-3"
+                    class="mb-1 flex items-center gap-2 px-1 text-[11.5px] text-on-surface-variant"
                     :class="item.row.message.is_self ? 'flex-row-reverse' : ''"
                   >
-                    <span class="max-w-[200px] truncate font-medium text-ink-2">
+                    <span class="max-w-[200px] truncate font-semibold text-on-surface">
                       {{ item.row.message.sender_display_name || item.row.message.sender_username }}
                     </span>
                     <span
-                      class="tabular shrink-0 text-[10.5px]"
+                      class="tabular shrink-0 text-[11px]"
                       :title="formatAbsolute(item.row.message.create_time, { timeZone: timezone, seconds: true })"
                     >
                       {{ formatClock(item.row.message.create_time, timezone) }}
@@ -877,14 +1123,18 @@ defineExpose({ reload: load });
                     class="flex items-center gap-1.5"
                     :class="item.row.message.is_self ? 'flex-row-reverse' : ''"
                   >
-                    <!-- Bubble Surface -->
+                    <!-- M3 Tonal Bubble Surface -->
                     <div
-                      class="relative rounded-2xl border text-[13.5px] leading-relaxed shadow-hairline"
+                      class="relative text-[14px] leading-[1.6] transition-shadow"
                       :class="[
-                        hasImagePresentation(item.row.message) ? 'p-2' : 'px-3.5 py-2',
+                        hasImagePresentation(item.row.message) ? 'p-2' : 'px-4 py-2.5',
                         item.row.message.is_self
-                          ? 'rounded-tr-sm border-bubble-out-line bg-bubble-out text-bubble-out-ink'
-                          : 'rounded-tl-sm border-line bg-bubble-in text-ink',
+                          ? item.row.grouped
+                            ? 'rounded-[20px] rounded-r-[8px] bg-primary-container text-on-primary-container'
+                            : 'rounded-[22px] rounded-tr-[6px] bg-primary-container text-on-primary-container'
+                          : item.row.grouped
+                            ? 'rounded-[20px] rounded-l-[8px] border border-outline-variant/50 bg-surface-lowest text-on-surface shadow-m3-1'
+                            : 'rounded-[22px] rounded-tl-[6px] border border-outline-variant/50 bg-surface-lowest text-on-surface shadow-m3-1',
                       ]"
                     >
                       <template v-if="hasImagePresentation(item.row.message)">
@@ -900,7 +1150,12 @@ defineExpose({ reload: load });
                       <template v-else>
                         <div
                           v-if="classifyMessage(item.row.message).tag"
-                          class="mb-1 inline-flex items-center gap-1 rounded-md border border-current/15 bg-current/5 px-1.5 py-0.5 text-[10px] font-medium opacity-80"
+                          class="mb-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                          :class="
+                            item.row.message.is_self
+                              ? 'bg-on-primary-container/10 text-on-primary-container'
+                              : 'bg-surface-container text-on-surface-variant'
+                          "
                         >
                           <component
                             :is="kindIcon(classifyMessage(item.row.message).kind)"
@@ -915,23 +1170,26 @@ defineExpose({ reload: load });
                       </template>
                     </div>
 
-                    <!-- Hover Utility Controls -->
+                    <!-- Hover / Focus Utility Controls -->
                     <div
                       class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
                     >
                       <button
                         type="button"
-                        class="rounded-md p-1 text-ink-3 transition-colors hover:bg-subtle hover:text-ink"
-                        title="复制文本"
+                        class="md-icon-btn h-7 w-7"
+                        title="复制消息文本"
+                        aria-label="复制消息文本"
                         @click="copyMessage(item.row.message)"
                       >
-                        <Check v-if="copiedId === item.row.message.id" class="h-3.5 w-3.5 text-ok" />
+                        <Check v-if="copiedId === item.row.message.id" class="h-3.5 w-3.5 text-success" />
                         <Copy v-else class="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
-                        class="rounded-md p-1 text-ink-3 transition-colors hover:bg-subtle hover:text-ink"
+                        class="md-icon-btn h-7 w-7"
+                        :class="expandedMetaId === item.row.message.id ? 'bg-secondary-container text-on-secondary-container' : ''"
                         title="查看消息元数据"
+                        aria-label="查看消息元数据"
                         @click="toggleMeta(item.row.message.id)"
                       >
                         <Info class="h-3.5 w-3.5" />
@@ -942,13 +1200,23 @@ defineExpose({ reload: load });
                   <!-- Optional Inline Metadata Strip -->
                   <div
                     v-if="expandedMetaId === item.row.message.id"
-                    class="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[10.5px] text-ink-2 shadow-hairline"
+                    class="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 rounded-[14px] border border-outline-variant/55 bg-surface-low px-3 py-2 font-mono text-[11px] text-on-surface-variant shadow-m3-1"
                   >
                     <span>时间: {{ formatAbsolute(item.row.message.create_time, { timeZone: timezone, seconds: true }) }}</span>
                     <span>类型: {{ item.row.message.msg_type }}</span>
                     <span>ID: #{{ item.row.message.id }}</span>
                     <span v-if="item.row.message.server_id">ServerID: {{ item.row.message.server_id }}</span>
-                    <span>发送者: {{ item.row.message.sender_username }}</span>
+                    <span class="inline-flex items-center gap-1.5">
+                      发送者: {{ item.row.message.sender_username }}
+                      <button
+                        v-if="item.row.message.sender_username"
+                        type="button"
+                        class="rounded-full bg-secondary-container px-2 py-0.5 font-sans text-[10.5px] font-semibold text-on-secondary-container hover:brightness-95"
+                        @click="filterBySenderUsername(item.row.message.sender_username)"
+                      >
+                        仅看此人
+                      </button>
+                    </span>
                     <template v-for="media in messageMedia(item.row.message)" :key="media.key">
                       <span>媒体状态: {{ media.info.label }}</span>
                       <span v-if="media.mimeType">MIME: {{ media.mimeType }}</span>
@@ -965,18 +1233,20 @@ defineExpose({ reload: load });
       </div>
     </div>
 
-    <!-- Scroll-to-Bottom Floating Action Button -->
-    <Transition name="fade">
-      <button
-        v-if="showScrollBottom && messages.length"
-        type="button"
-        class="absolute bottom-5 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink shadow-popover transition-transform hover:-translate-y-0.5 hover:border-accent/40 hover:text-accent"
-        @click="jumpToLatest"
-      >
-        <ArrowDown class="h-3.5 w-3.5" />
-        <span>回到最新</span>
-      </button>
-    </Transition>
+    <!-- M3 Expressive Scroll-to-Bottom Extended FAB -->
+      <Transition name="m3-dialog">
+        <button
+          v-if="showScrollBottom && messages.length"
+          type="button"
+          class="absolute bottom-5 right-5 z-20 inline-flex items-center gap-2 rounded-[16px] bg-primary-container px-4 py-2.5 text-[12.5px] font-bold text-on-primary-container shadow-m3-3 transition-all duration-200 hover:-translate-y-0.5 hover:rounded-[20px] hover:shadow-m3-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-95"
+          @click="jumpToLatest"
+        >
+          <ArrowDown class="h-4 w-4" />
+          <span>回到最新</span>
+        </button>
+      </Transition>
+    </div>
+
     <!-- Accessible Image Preview Lightbox -->
     <ImageLightbox
       :open="lightboxOpen"

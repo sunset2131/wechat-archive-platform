@@ -11,6 +11,7 @@ import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..config import get_settings
@@ -19,6 +20,7 @@ from ..db.session import session_scope
 from ..archive.media import message_media_payloads, resolve_asset_path
 from ..logging import get_logger
 from ..security import hash_token
+from .message_filters import MessageFilters
 
 logger = get_logger(__name__)
 
@@ -108,6 +110,10 @@ class _ChannelHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # noqa: A003
         logger.debug("通道 %s：" + fmt, self.channel_id, *args)
+
+    def log_request(self, code="-", size="-"):
+        path = getattr(self, "path", "-").partition("?")[0]
+        self.log_message('"%s %s %s" %s %s', self.command, path, self.request_version, code, size)
 
     def _send(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -223,6 +229,15 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     return
                 if parsed.path == "/v1/messages":
                     try:
+                        filters = MessageFilters.model_validate({
+                            name: query[name][0]
+                            for name in MessageFilters.model_fields
+                            if name in query
+                        })
+                    except ValidationError:
+                        self._send(422, {"detail": "筛选参数无效，请检查带时区的起止时间"})
+                        return
+                    try:
                         conversation_id = int(query.get("conversation_id", ["0"])[0])
                         before_id = query.get("before_id", [None])[0]
                         before_id = int(before_id) if before_id else None
@@ -279,6 +294,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                             Channel.api_port == port,
                             ChannelSource.channel_id == self.channel_id,
                             Message.conversation_id == conversation_id,
+                            *filters.conditions(),
                         )
                     )
                     if before_id is not None and before_time:

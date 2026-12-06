@@ -42,17 +42,27 @@ onUnmounted(() => window.clearTimeout(timer));
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-xl border border-line bg-subtle/70">
-    <div class="flex items-center justify-between gap-2 border-b border-line px-3 py-1.5">
-      <span class="font-mono text-[11px] font-medium text-ink-2">{{ label || "代码片段" }}</span>
-      <div class="flex items-center gap-1">
-        <button type="button" class="wa-btn-ghost px-2 py-1 text-[11px]" @click="selectAll">
-          <MousePointerClick class="h-3 w-3" />
+  <div class="overflow-hidden rounded-[18px] border border-outline-variant/60 bg-surface-container">
+    <div class="flex items-center justify-between gap-2 border-b border-outline-variant/50 bg-surface-low/80 px-3.5 py-2">
+      <span class="truncate font-mono text-[11.5px] font-semibold text-on-surface-variant">
+        {{ label || "代码片段" }}
+      </span>
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          class="md-btn-text md-btn-sm text-on-surface-variant hover:text-on-surface"
+          @click="selectAll"
+        >
+          <MousePointerClick class="h-3.5 w-3.5" />
           全选
         </button>
-        <button type="button" class="wa-btn-ghost px-2 py-1 text-[11px]" @click="copy">
-          <Check v-if="state === 'copied'" class="h-3.5 w-3.5 text-ok" />
-          <TriangleAlert v-else-if="state === 'failed'" class="h-3.5 w-3.5 text-warn" />
+        <button
+          type="button"
+          class="md-btn-tonal md-btn-sm"
+          @click="copy"
+        >
+          <Check v-if="state === 'copied'" class="h-3.5 w-3.5 text-success" />
+          <TriangleAlert v-else-if="state === 'failed'" class="h-3.5 w-3.5 text-warning" />
           <Copy v-else class="h-3.5 w-3.5" />
           {{ state === "copied" ? "已复制" : state === "failed" ? "请按 Ctrl+C" : "复制" }}
         </button>
@@ -60,14 +70,15 @@ onUnmounted(() => window.clearTimeout(timer));
     </div>
     <pre
       ref="codeRef"
-      class="select-text overflow-x-auto px-3.5 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink scroll-thin"
+      class="select-text overflow-x-auto bg-surface-lowest/70 px-4 py-3 font-mono text-[12px] leading-relaxed text-on-surface scroll-thin"
       :class="wrap ? 'whitespace-pre-wrap break-all' : ''"
     >{{ text }}</pre>
     <div
       v-if="state === 'failed'"
-      class="border-t border-warn/25 bg-warn/10 px-3 py-1.5 text-[11px] text-warn"
+      class="flex items-center gap-2 border-t border-warning/20 bg-warning-container px-3.5 py-2 text-[11.5px] font-medium text-on-warning-container"
     >
-      当前环境限制剪贴板访问，文本已自动选中，请直接按 Ctrl+C / ⌘C 复制。
+      <TriangleAlert class="h-3.5 w-3.5 shrink-0" />
+      <span>当前环境限制剪贴板访问，文本已自动选中，请直接按 Ctrl+C / ⌘C 复制。</span>
     </div>
   </div>
 </template>

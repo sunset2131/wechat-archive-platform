@@ -24,7 +24,7 @@ export interface ChannelDbAccess {
 }
 export interface Channel {
   id: number; name: string; slug: string; description: string; account_id: number;
-  enabled: boolean; interval_minutes: number; window_start: string | null; window_end: string | null;
+  enabled: boolean; is_favorite?: boolean; interval_minutes: number; window_start: string | null; window_end: string | null;
   weekdays: number[]; timezone: string; next_run_at: string | null; last_run_at: string | null;
   last_status: string | null; last_error: string | null; last_seen: number; last_inserted: number;
   consecutive_failures: number; api_port: number | null; api_status: string; api_error: string | null;
@@ -37,6 +37,10 @@ export interface Conversation {
   last_message_at: string | null; last_message_preview: string; unread_count: number;
   archived_count?: number; conversation_id?: number; last_known_name?: string;
 }
+export type ChannelSourceItem = Conversation & {
+  conversation_id: number;
+  archived_count: number;
+};
 export type MediaStatus =
   | "available"
   | "thumbnail_only"
@@ -68,6 +72,35 @@ export interface Message {
   sender_display_name: string; is_self: boolean; msg_type: string; content_text: string;
   content_json: Record<string, unknown>;
   media?: MessageMedia[];
+}
+
+export interface MessagePage {
+  messages: Message[];
+  has_more: boolean;
+  next_before_id: number | null;
+  next_before_time: string | null;
+}
+
+export interface MessageFilterParams {
+  q?: string;
+  sender_username?: string;
+  base_type?: number;
+  start_time?: string;
+  end_time?: string;
+}
+
+export type ExportFormat = "csv" | "json" | "html";
+
+export interface ChannelExportPayload extends MessageFilterParams {
+  conversation_ids: number[];
+  format: ExportFormat;
+  include_images: boolean;
+}
+
+export interface ChannelExportPreview {
+  message_count: number;
+  row_limit: number;
+  over_limit: boolean;
 }
 
 export type MediaBackfillStatus =

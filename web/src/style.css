@@ -2,57 +2,288 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ==========================================================================
+   Material Design 3 · Expressive (Google I/O 2026) Design Token System
+   3-Tier Token Architecture: Seed Palette -> System Roles -> Component Classes
+   ========================================================================== */
+
+:root {
+  --md-motion-spatial: cubic-bezier(0.28, 1.18, 0.42, 1);
+  --md-motion-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-motion-effects: cubic-bezier(0.34, 0.8, 0.34, 1);
+  --md-scrim: 0 0 0;
+  --md-shadow: 0 0 0;
+}
+
+/* --------------------------------------------------------------------------
+   Seed 1: Cobalt (晴空靛 · Default) — Light & Dark
+   -------------------------------------------------------------------------- */
 :root,
-:root[data-theme="light"] {
+:root[data-theme="light"],
+:root[data-theme="light"][data-seed="cobalt"] {
   color-scheme: light;
-  --c-canvas: 246 245 240;
-  --c-surface: 255 255 255;
-  --c-subtle: 240 238 232;
-  --c-muted: 230 227 219;
-  --c-elevated: 255 255 255;
-  --c-line: 229 226 218;
-  --c-line-strong: 207 202 191;
-  --c-ink: 23 25 28;
-  --c-ink-2: 82 88 98;
-  --c-ink-3: 132 139 150;
-  --c-accent: 15 118 110;
-  --c-accent-hover: 17 94 89;
-  --c-accent-fg: 255 255 255;
-  --c-ok: 21 128 61;
-  --c-warn: 180 83 9;
-  --c-danger: 185 28 28;
-  --c-info: 3 105 161;
-  --c-bubble-in: 255 255 255;
-  --c-bubble-out: 226 243 238;
-  --c-bubble-out-line: 186 226 215;
-  --c-bubble-out-ink: 15 56 51;
+
+  --md-primary: 43 91 168;
+  --md-on-primary: 255 255 255;
+  --md-primary-container: 214 227 255;
+  --md-on-primary-container: 0 27 62;
+
+  --md-secondary: 84 95 113;
+  --md-on-secondary: 255 255 255;
+  --md-secondary-container: 216 227 248;
+  --md-on-secondary-container: 17 28 43;
+
+  --md-tertiary: 110 86 118;
+  --md-on-tertiary: 255 255 255;
+  --md-tertiary-container: 247 216 255;
+  --md-on-tertiary-container: 39 20 48;
+
+  --md-surface: 248 249 255;
+  --md-surface-dim: 216 218 225;
+  --md-surface-bright: 248 249 255;
+  --md-surface-container-lowest: 255 255 255;
+  --md-surface-container-low: 241 243 250;
+  --md-surface-container: 235 238 245;
+  --md-surface-container-high: 230 232 239;
+  --md-surface-container-highest: 224 226 234;
+
+  --md-on-surface: 25 28 32;
+  --md-on-surface-variant: 67 71 78;
+  --md-outline: 115 119 127;
+  --md-outline-variant: 195 198 207;
+
+  --md-inverse-surface: 46 48 54;
+  --md-inverse-on-surface: 239 240 247;
+  --md-inverse-primary: 170 199 255;
+
+  --md-error: 186 26 26;
+  --md-on-error: 255 255 255;
+  --md-error-container: 255 218 214;
+  --md-on-error-container: 65 0 2;
+
+  --md-success: 22 108 61;
+  --md-on-success: 255 255 255;
+  --md-success-container: 195 241 206;
+  --md-on-success-container: 0 33 13;
+
+  --md-warning: 138 80 0;
+  --md-on-warning: 255 255 255;
+  --md-warning-container: 255 220 185;
+  --md-on-warning-container: 44 22 0;
+
+  --md-info: 14 97 164;
+  --md-on-info: 255 255 255;
+  --md-info-container: 210 228 255;
+  --md-on-info-container: 0 28 55;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+:root[data-theme="dark"][data-seed="cobalt"] {
   color-scheme: dark;
-  --c-canvas: 11 13 17;
-  --c-surface: 17 20 27;
-  --c-subtle: 23 27 36;
-  --c-muted: 31 36 48;
-  --c-elevated: 24 29 40;
-  --c-line: 36 42 54;
-  --c-line-strong: 54 62 79;
-  --c-ink: 236 239 244;
-  --c-ink-2: 154 163 178;
-  --c-ink-3: 102 111 128;
-  --c-accent: 45 212 191;
-  --c-accent-hover: 94 234 212;
-  --c-accent-fg: 5 38 36;
-  --c-ok: 74 222 128;
-  --c-warn: 251 191 36;
-  --c-danger: 248 113 113;
-  --c-info: 56 189 248;
-  --c-bubble-in: 24 29 40;
-  --c-bubble-out: 16 52 49;
-  --c-bubble-out-line: 29 79 74;
-  --c-bubble-out-ink: 215 250 243;
+
+  --md-primary: 170 199 255;
+  --md-on-primary: 0 47 100;
+  --md-primary-container: 14 68 142;
+  --md-on-primary-container: 214 227 255;
+
+  --md-secondary: 188 199 220;
+  --md-on-secondary: 38 49 65;
+  --md-secondary-container: 61 71 88;
+  --md-on-secondary-container: 216 227 248;
+
+  --md-tertiary: 218 189 226;
+  --md-on-tertiary: 61 40 70;
+  --md-tertiary-container: 85 63 94;
+  --md-on-tertiary-container: 247 216 255;
+
+  --md-surface: 17 19 24;
+  --md-surface-dim: 17 19 24;
+  --md-surface-bright: 55 57 62;
+  --md-surface-container-lowest: 12 14 19;
+  --md-surface-container-low: 25 28 32;
+  --md-surface-container: 29 32 36;
+  --md-surface-container-high: 40 42 47;
+  --md-surface-container-highest: 51 53 58;
+
+  --md-on-surface: 226 226 233;
+  --md-on-surface-variant: 195 198 207;
+  --md-outline: 141 145 153;
+  --md-outline-variant: 67 71 78;
+
+  --md-inverse-surface: 226 226 233;
+  --md-inverse-on-surface: 46 48 54;
+  --md-inverse-primary: 43 91 168;
+
+  --md-error: 255 180 171;
+  --md-on-error: 105 0 5;
+  --md-error-container: 147 0 10;
+  --md-on-error-container: 255 218 214;
+
+  --md-success: 132 217 158;
+  --md-on-success: 0 57 25;
+  --md-success-container: 0 82 39;
+  --md-on-success-container: 195 241 206;
+
+  --md-warning: 255 184 112;
+  --md-on-warning: 74 40 0;
+  --md-warning-container: 106 59 0;
+  --md-on-warning-container: 255 220 185;
+
+  --md-info: 161 201 255;
+  --md-on-info: 0 50 90;
+  --md-info-container: 0 72 128;
+  --md-on-info-container: 210 228 255;
 }
 
+/* --------------------------------------------------------------------------
+   Seed 2: Jade (翡翠青) — Light & Dark
+   -------------------------------------------------------------------------- */
+:root[data-theme="light"][data-seed="jade"] {
+  --md-primary: 13 107 84;
+  --md-on-primary: 255 255 255;
+  --md-primary-container: 184 240 218;
+  --md-on-primary-container: 0 33 23;
+
+  --md-secondary: 75 99 90;
+  --md-on-secondary: 255 255 255;
+  --md-secondary-container: 205 233 221;
+  --md-on-secondary-container: 8 32 25;
+
+  --md-tertiary: 61 95 142;
+  --md-on-tertiary: 255 255 255;
+  --md-tertiary-container: 213 227 255;
+  --md-on-tertiary-container: 0 28 58;
+
+  --md-surface: 245 250 247;
+  --md-surface-dim: 214 220 216;
+  --md-surface-bright: 245 250 247;
+  --md-surface-container-lowest: 255 255 255;
+  --md-surface-container-low: 239 245 241;
+  --md-surface-container: 233 239 235;
+  --md-surface-container-high: 227 234 230;
+  --md-surface-container-highest: 221 228 224;
+
+  --md-on-surface: 23 29 26;
+  --md-on-surface-variant: 64 73 68;
+  --md-outline: 112 121 116;
+  --md-outline-variant: 191 201 194;
+
+  --md-inverse-surface: 43 50 47;
+  --md-inverse-on-surface: 236 242 238;
+  --md-inverse-primary: 134 214 185;
+}
+
+:root[data-theme="dark"][data-seed="jade"] {
+  --md-primary: 134 214 185;
+  --md-on-primary: 0 56 42;
+  --md-primary-container: 0 81 62;
+  --md-on-primary-container: 184 240 218;
+
+  --md-secondary: 178 204 193;
+  --md-on-secondary: 29 53 45;
+  --md-secondary-container: 52 76 67;
+  --md-on-secondary-container: 205 233 221;
+
+  --md-tertiary: 165 200 248;
+  --md-on-tertiary: 11 49 91;
+  --md-tertiary-container: 36 72 117;
+  --md-on-tertiary-container: 213 227 255;
+
+  --md-surface: 15 21 18;
+  --md-surface-dim: 15 21 18;
+  --md-surface-bright: 53 59 56;
+  --md-surface-container-lowest: 10 15 13;
+  --md-surface-container-low: 23 29 26;
+  --md-surface-container: 27 33 30;
+  --md-surface-container-high: 37 43 40;
+  --md-surface-container-highest: 48 54 51;
+
+  --md-on-surface: 223 228 224;
+  --md-on-surface-variant: 191 201 194;
+  --md-outline: 137 147 141;
+  --md-outline-variant: 64 73 68;
+
+  --md-inverse-surface: 223 228 224;
+  --md-inverse-on-surface: 43 50 47;
+  --md-inverse-primary: 13 107 84;
+}
+
+/* --------------------------------------------------------------------------
+   Seed 3: Terracotta (陶土暖) — Light & Dark
+   -------------------------------------------------------------------------- */
+:root[data-theme="light"][data-seed="terracotta"] {
+  --md-primary: 144 75 51;
+  --md-on-primary: 255 255 255;
+  --md-primary-container: 255 219 207;
+  --md-on-primary-container: 56 13 0;
+
+  --md-secondary: 119 87 77;
+  --md-on-secondary: 255 255 255;
+  --md-secondary-container: 255 219 207;
+  --md-on-secondary-container: 44 21 14;
+
+  --md-tertiary: 96 97 52;
+  --md-on-tertiary: 255 255 255;
+  --md-tertiary-container: 230 230 173;
+  --md-on-tertiary-container: 29 29 0;
+
+  --md-surface: 255 248 246;
+  --md-surface-dim: 231 215 210;
+  --md-surface-bright: 255 248 246;
+  --md-surface-container-lowest: 255 255 255;
+  --md-surface-container-low: 254 241 236;
+  --md-surface-container: 249 235 230;
+  --md-surface-container-high: 243 229 224;
+  --md-surface-container-highest: 237 224 219;
+
+  --md-on-surface: 35 25 22;
+  --md-on-surface-variant: 83 67 62;
+  --md-outline: 133 115 109;
+  --md-outline-variant: 216 194 187;
+
+  --md-inverse-surface: 57 46 42;
+  --md-inverse-on-surface: 255 237 231;
+  --md-inverse-primary: 255 181 157;
+}
+
+:root[data-theme="dark"][data-seed="terracotta"] {
+  --md-primary: 255 181 157;
+  --md-on-primary: 86 31 11;
+  --md-primary-container: 115 53 31;
+  --md-on-primary-container: 255 219 207;
+
+  --md-secondary: 231 189 176;
+  --md-on-secondary: 68 42 33;
+  --md-secondary-container: 93 64 54;
+  --md-on-secondary-container: 255 219 207;
+
+  --md-tertiary: 202 202 147;
+  --md-on-tertiary: 50 51 10;
+  --md-tertiary-container: 73 73 30;
+  --md-on-tertiary-container: 230 230 173;
+
+  --md-surface: 26 17 14;
+  --md-surface-dim: 26 17 14;
+  --md-surface-bright: 66 55 51;
+  --md-surface-container-lowest: 20 12 9;
+  --md-surface-container-low: 35 25 22;
+  --md-surface-container: 39 29 26;
+  --md-surface-container-high: 50 40 36;
+  --md-surface-container-highest: 61 50 47;
+
+  --md-on-surface: 241 223 217;
+  --md-on-surface-variant: 216 194 187;
+  --md-outline: 160 140 134;
+  --md-outline-variant: 83 67 62;
+
+  --md-inverse-surface: 241 223 217;
+  --md-inverse-on-surface: 57 46 42;
+  --md-inverse-primary: 144 75 51;
+}
+
+/* ==========================================================================
+   Base Resets & Typography
+   ========================================================================== */
 @layer base {
   html,
   body,
@@ -61,114 +292,320 @@
   }
 
   body {
-    @apply bg-canvas text-ink antialiased selection:bg-accent/20 selection:text-ink;
+    @apply bg-surface text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-tap-highlight-color: transparent;
   }
 
   * {
-    @apply border-line;
+    @apply border-outline-variant;
   }
 }
 
+/* ==========================================================================
+   M3 Expressive Type Scale (CJK Script-Height Tuned)
+   ========================================================================== */
 @layer components {
-  .wa-panel {
-    @apply rounded-xl border border-line bg-surface shadow-hairline;
+  .md-display-sm {
+    @apply font-display text-[28px] font-bold leading-[1.2] tracking-[-0.025em] sm:text-[32px];
   }
 
-  .wa-btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-subtle hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:pointer-events-none disabled:opacity-45;
+  .md-headline-md {
+    @apply font-display text-[22px] font-bold leading-[1.28] tracking-[-0.02em] sm:text-[26px];
   }
 
-  .wa-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition-colors hover:bg-accent-hover hover:border-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45;
+  .md-headline-sm {
+    @apply font-display text-[19px] font-semibold leading-[1.32] tracking-[-0.015em];
   }
 
-  .wa-btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-2 transition-colors hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:pointer-events-none disabled:opacity-45;
+  .md-title-lg {
+    @apply text-[17px] font-semibold leading-[1.35] tracking-[-0.01em];
   }
 
-  .wa-btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/15 hover:border-danger/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 disabled:pointer-events-none disabled:opacity-45;
+  .md-title-md {
+    @apply text-[15px] font-semibold leading-[1.4];
   }
 
-  .wa-input {
-    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-3 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-55;
+  .md-title-sm {
+    @apply text-[13.5px] font-semibold leading-[1.4];
   }
 
-  .wa-input-sm {
-    @apply w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-3 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-55;
+  .md-body-lg {
+    @apply text-[15px] font-normal leading-[1.6];
   }
 
-  .wa-select {
-    @apply rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-55;
+  .md-body-md {
+    @apply text-[13.5px] font-normal leading-[1.55];
   }
 
-  .wa-kbd {
-    @apply inline-flex items-center rounded border border-line-strong bg-subtle px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-2;
+  .md-body-sm {
+    @apply text-[12px] font-normal leading-[1.5];
   }
 
-  .wa-switch {
-    @apply relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40;
+  .md-label-lg {
+    @apply text-[13.5px] font-semibold leading-[1.25];
+  }
+
+  .md-label-md {
+    @apply text-[12px] font-semibold leading-[1.25] tracking-[0.01em];
+  }
+
+  .md-label-sm {
+    @apply text-[11px] font-semibold leading-[1.2] tracking-[0.02em];
+  }
+
+  /* ------------------------------------------------------------------------
+     M3 Cards & Surfaces
+     ------------------------------------------------------------------------ */
+  .md-card {
+    @apply rounded-[24px] bg-surface-lowest border border-outline-variant/45 transition-all duration-200;
+  }
+
+  .md-card-filled {
+    @apply rounded-[24px] bg-surface-container transition-all duration-200;
+  }
+
+  .md-card-elevated {
+    @apply rounded-[24px] bg-surface-low shadow-m3-1 transition-all duration-200;
+  }
+
+  /* ------------------------------------------------------------------------
+     M3 Expressive Buttons (Pill default -> Shape-morph to 12px on press)
+     ------------------------------------------------------------------------ */
+  .md-btn-base {
+    @apply relative inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-full text-[13px] font-semibold leading-none outline-none transition-all duration-200 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface active:rounded-[12px] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
+    transition-timing-function: var(--md-motion-spatial);
+  }
+
+  .md-btn-filled {
+    @apply md-btn-base bg-primary px-4 py-2.5 text-on-primary shadow-m3-1 hover:shadow-m3-2 hover:brightness-[1.06];
+  }
+
+  .md-btn-tonal {
+    @apply md-btn-base bg-secondary-container px-4 py-2.5 text-on-secondary-container hover:brightness-[0.97] dark:hover:brightness-[1.12];
+  }
+
+  .md-btn-outlined {
+    @apply md-btn-base border border-outline/70 bg-transparent px-4 py-2 text-primary hover:bg-primary/[0.08] hover:border-primary;
+  }
+
+  .md-btn-text {
+    @apply md-btn-base bg-transparent px-3 py-2 text-primary hover:bg-primary/[0.08];
+  }
+
+  .md-btn-subtle {
+    @apply md-btn-base bg-surface-high px-3.5 py-2 text-on-surface hover:bg-surface-highest;
+  }
+
+  .md-btn-danger {
+    @apply md-btn-base bg-error-container px-4 py-2.5 text-on-error-container hover:brightness-[0.96] dark:hover:brightness-[1.12];
+  }
+
+  .md-btn-danger-filled {
+    @apply md-btn-base bg-error px-4 py-2.5 text-on-error shadow-m3-1 hover:shadow-m3-2 hover:brightness-[1.06];
+  }
+
+  .md-btn-sm {
+    @apply px-3 py-1.5 text-[12px] gap-1.5;
+  }
+
+  .md-icon-btn {
+    @apply relative inline-flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full text-on-surface-variant outline-none transition-all duration-200 hover:bg-on-surface/[0.08] hover:text-on-surface focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface active:rounded-[12px] active:scale-[0.94] disabled:pointer-events-none disabled:opacity-40;
+    transition-timing-function: var(--md-motion-spatial);
+  }
+
+  .md-icon-btn-tonal {
+    @apply md-icon-btn bg-secondary-container text-on-secondary-container hover:brightness-[0.96] dark:hover:brightness-[1.12];
+  }
+
+  /* ------------------------------------------------------------------------
+     M3 Expressive Connected Button Group (replaces legacy segmented control)
+     ------------------------------------------------------------------------ */
+  .md-connected-group {
+    @apply inline-flex items-center gap-[3px] rounded-full bg-surface-container p-1;
+  }
+
+  .md-connected-item {
+    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-on-surface-variant outline-none transition-all duration-200 first:rounded-l-full last:rounded-r-full hover:bg-on-surface/[0.06] hover:text-on-surface focus-visible:ring-2 focus-visible:ring-primary;
+    transition-timing-function: var(--md-motion-spatial);
+  }
+
+  .md-connected-item-active {
+    @apply !rounded-full bg-primary text-on-primary shadow-m3-1 hover:bg-primary hover:text-on-primary;
+  }
+
+  .md-connected-item-tonal {
+    @apply !rounded-full bg-secondary-container text-on-secondary-container hover:bg-secondary-container hover:text-on-secondary-container;
+  }
+
+  /* ------------------------------------------------------------------------
+     M3 Outlined & Filled Inputs
+     ------------------------------------------------------------------------ */
+  .md-input {
+    @apply w-full rounded-[14px] border border-outline/65 bg-surface-lowest px-3.5 py-2.5 text-[13.5px] text-on-surface placeholder:text-on-surface-variant/60 outline-none transition-all duration-150 hover:border-on-surface/50 focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-surface-container/60 disabled:opacity-60;
+  }
+
+  .md-input-sm {
+    @apply w-full rounded-[12px] border border-outline/60 bg-surface-lowest px-3 py-2 text-[13px] text-on-surface placeholder:text-on-surface-variant/60 outline-none transition-all duration-150 hover:border-on-surface/50 focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-surface-container/60 disabled:opacity-60;
+  }
+
+  .md-search-pill {
+    @apply w-full rounded-full border border-transparent bg-surface-high px-4 py-2 text-[13px] text-on-surface placeholder:text-on-surface-variant/75 outline-none transition-all duration-150 hover:bg-surface-highest focus:border-primary/40 focus:bg-surface-lowest focus:ring-2 focus:ring-primary/20;
+  }
+
+  .md-select {
+    @apply rounded-[12px] border border-outline/60 bg-surface-lowest px-3 py-2 text-[13px] text-on-surface outline-none transition-all duration-150 hover:border-on-surface/50 focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  /* ------------------------------------------------------------------------
+     M3 Filter Chip & Assist Chip
+     ------------------------------------------------------------------------ */
+  .md-chip {
+    @apply inline-flex select-none items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-outline/55 bg-transparent px-3 py-1.5 text-[12px] font-semibold text-on-surface-variant outline-none transition-all duration-200 hover:bg-on-surface/[0.06] hover:text-on-surface focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97];
+    transition-timing-function: var(--md-motion-spatial);
+  }
+
+  .md-chip-selected {
+    @apply rounded-full border-transparent bg-secondary-container text-on-secondary-container hover:bg-secondary-container hover:text-on-secondary-container;
+  }
+
+  .md-kbd {
+    @apply inline-flex items-center rounded-[6px] border border-outline-variant bg-surface-lowest px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-on-surface-variant;
   }
 }
 
+/* ==========================================================================
+   Utility & Micro-interaction Helpers
+   ========================================================================== */
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
 .scroll-thin {
   scrollbar-width: thin;
-  scrollbar-color: rgb(var(--c-line-strong) / 0.7) transparent;
+  scrollbar-color: rgb(var(--md-outline-variant) / 0.85) transparent;
 }
 .scroll-thin::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 .scroll-thin::-webkit-scrollbar-thumb {
-  background-color: rgb(var(--c-line-strong) / 0.65);
+  background-color: rgb(var(--md-outline-variant) / 0.8);
   border-radius: 999px;
 }
 .scroll-thin::-webkit-scrollbar-thumb:hover {
-  background-color: rgb(var(--c-ink-3) / 0.7);
+  background-color: rgb(var(--md-outline) / 0.85);
 }
 .scroll-thin::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.archive-canvas-dots {
+/* Subtle M3 Tonal Canvas Pattern for Chat Stream */
+.m3-chat-canvas {
+  background-color: rgb(var(--md-surface));
   background-image: radial-gradient(
     circle at 1px 1px,
-    rgb(var(--c-line-strong) / 0.35) 1px,
+    rgb(var(--md-outline-variant) / 0.28) 1px,
     transparent 0
   );
-  background-size: 20px 20px;
+  background-size: 24px 24px;
 }
 
-.login-grid-bg {
-  background-image:
-    linear-gradient(to right, rgb(var(--c-line) / 0.45) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(var(--c-line) / 0.45) 1px, transparent 1px);
-  background-size: 32px 32px;
+/* M3 Expressive Wavy Progress Keyframes */
+@keyframes m3-wave-slide {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-28px);
+  }
 }
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.16s ease;
+@keyframes m3-indeterminate-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
-.fade-enter-from,
-.fade-leave-to {
+
+.m3-wave-animate {
+  animation: m3-wave-slide 1.1s linear infinite;
+}
+
+.m3-indeterminate-animate {
+  animation: m3-indeterminate-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* ==========================================================================
+   Vue Transitions (M3 Motion Choreography)
+   ========================================================================== */
+.m3-fade-enter-active,
+.m3-fade-leave-active {
+  transition: opacity 0.18s var(--md-motion-effects);
+}
+.m3-fade-enter-from,
+.m3-fade-leave-to {
   opacity: 0;
 }
 
-.toast-enter-active,
-.toast-leave-active {
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+.m3-dialog-enter-active {
+  transition: opacity 0.22s var(--md-motion-effects), transform 0.26s var(--md-motion-spatial);
 }
-.toast-enter-from {
-  opacity: 0;
-  transform: translateY(8px) scale(0.98);
+.m3-dialog-leave-active {
+  transition: opacity 0.15s var(--md-motion-effects), transform 0.15s var(--md-motion-standard);
 }
-.toast-leave-to {
+.m3-dialog-enter-from {
   opacity: 0;
-  transform: translateX(16px);
+  transform: scale(0.94) translateY(8px);
+}
+.m3-dialog-leave-to {
+  opacity: 0;
+  transform: scale(0.97) translateY(4px);
+}
+
+.m3-sheet-left-enter-active,
+.m3-sheet-left-leave-active {
+  transition: opacity 0.22s var(--md-motion-effects);
+}
+.m3-sheet-left-enter-active .m3-sheet-panel,
+.m3-sheet-left-leave-active .m3-sheet-panel {
+  transition: transform 0.26s var(--md-motion-standard);
+}
+.m3-sheet-left-enter-from,
+.m3-sheet-left-leave-to {
+  opacity: 0;
+}
+.m3-sheet-left-enter-from .m3-sheet-panel,
+.m3-sheet-left-leave-to .m3-sheet-panel {
+  transform: translateX(-100%);
+}
+
+.m3-snackbar-enter-active {
+  transition: opacity 0.22s var(--md-motion-effects), transform 0.28s var(--md-motion-spatial);
+}
+.m3-snackbar-leave-active {
+  transition: opacity 0.16s var(--md-motion-effects), transform 0.18s var(--md-motion-standard);
+}
+.m3-snackbar-enter-from {
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
+}
+.m3-snackbar-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m3-wave-animate,
+  .m3-indeterminate-animate {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

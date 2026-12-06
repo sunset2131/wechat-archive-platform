@@ -4,10 +4,13 @@ import {
   formatAbsolute,
   formatClock,
   formatDateLabel,
+  formatZoneOffset,
+  localDateTimeToZonedIso,
   relativeHint,
   runStartDisplay,
   scheduleLast,
   scheduleNext,
+  timeZoneDisplayLabel,
 } from "./time";
 
 describe("absolute time", () => {
@@ -116,5 +119,43 @@ describe("schedule states", () => {
     expect(waiting.waiting).toBe(true);
     expect(waiting.secondary).toContain("排队时间");
     expect(waiting.secondary).toContain("UTC+08:00");
+  });
+});
+
+describe("explicit timezone datetime-local conversion", () => {
+  it("converts wall-clock values in the target IANA timezone without browser-timezone drift", () => {
+    expect(localDateTimeToZonedIso("2026-12-06T09:30", "Asia/Shanghai")).toEqual({
+      ok: true,
+      iso: "2026-12-06T09:30:00+08:00",
+      offset: "+08:00",
+      timeZone: "Asia/Shanghai",
+    });
+    expect(localDateTimeToZonedIso("2026-12-06T09:30:15", "UTC")).toEqual({
+      ok: true,
+      iso: "2026-12-06T09:30:15+00:00",
+      offset: "+00:00",
+      timeZone: "UTC",
+    });
+    expect(localDateTimeToZonedIso("2026-07-06T09:30", "America/New_York")).toEqual({
+      ok: true,
+      iso: "2026-07-06T09:30:00-04:00",
+      offset: "-04:00",
+      timeZone: "America/New_York",
+    });
+    expect(localDateTimeToZonedIso("2026-12-06T09:30", "America/New_York")).toEqual({
+      ok: true,
+      iso: "2026-12-06T09:30:00-05:00",
+      offset: "-05:00",
+      timeZone: "America/New_York",
+    });
+  });
+
+  it("rejects invalid calendar dates and nonexistent DST spring-forward times", () => {
+    expect(localDateTimeToZonedIso("2026-02-30T10:00", "Asia/Shanghai").ok).toBe(false);
+    expect(localDateTimeToZonedIso("2026-03-08T02:30", "America/New_York").ok).toBe(false);
+    expect(formatZoneOffset("2026-12-06T00:00:00Z", "Asia/Shanghai")).toBe("+08:00");
+    expect(timeZoneDisplayLabel("Asia/Shanghai", new Date("2026-12-06T00:00:00Z"))).toBe(
+      "Asia/Shanghai (UTC+08:00)",
+    );
   });
 });

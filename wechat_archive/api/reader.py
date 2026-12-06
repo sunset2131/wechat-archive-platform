@@ -12,6 +12,7 @@ from ..db.models import ApiToken, Channel, ChannelSource, Message
 from ..db.session import get_db
 from ..security import hash_token
 from .schemas import MessageOut
+from .message_filters import ArchiveFilters
 
 router = APIRouter(prefix="/api/v1/reader")
 
@@ -56,10 +57,31 @@ def channels(
     ]
 
 
+@router.get("/sources")
+def sources(
+    channel_id: int,
+    token: ApiToken = Depends(reader_token),
+    db: Session = Depends(get_db),
+):
+    if token.channel_id is not None and token.channel_id != channel_id:
+        raise HTTPException(status_code=403, detail="token is scoped to another channel")
+    if db.get(Channel, channel_id) is None:
+        raise HTTPException(status_code=404, detail="未找到通道")
+    return [
+        {"conversation_id": conversation_id, "last_known_name": name}
+        for conversation_id, name in db.execute(
+            select(ChannelSource.conversation_id, ChannelSource.last_known_name)
+            .where(ChannelSource.channel_id == channel_id)
+            .order_by(ChannelSource.conversation_id)
+        )
+    ]
+
+
 @router.get("/messages")
 def messages(
     channel_id: int,
     conversation_id: int,
+    filters: ArchiveFilters,
     before_id: int | None = None,
     before_time: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=200),
@@ -96,6 +118,7 @@ def messages(
         .where(
             ChannelSource.channel_id == channel_id,
             Message.conversation_id == conversation_id,
+            *filters.conditions(),
         )
     )
     if before_id is not None and before_time is not None:

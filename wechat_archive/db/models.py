@@ -610,3 +610,15 @@ class AdminUser(Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+
+class ChannelFavorite(Base):
+    __tablename__ = "channel_favorites"
+    __table_args__ = (Index("ix_channel_favorites_channel_id", "channel_id"),)
+
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"), primary_key=True
+    )
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("channels.id", ondelete="CASCADE"), primary_key=True
+    )

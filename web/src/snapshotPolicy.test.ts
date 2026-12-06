@@ -91,6 +91,19 @@ describe("accepted snapshot error presentation", () => {
         true,
       ),
     ).toBe("message shard unreadable");
+    expect(
+      visibleSnapshotPolicyError(
+        "snapshot quality is partial; set ARCHIVE_ALLOW_PARTIAL_SNAPSHOT=1 to accept; WAL read failed",
+        true,
+      ),
+    ).toBe("WAL read failed");
+    expect(
+      visibleSnapshotPolicyStatus(
+        "partial",
+        "snapshot quality is partial; set ARCHIVE_ALLOW_PARTIAL_SNAPSHOT=1 to accept; WAL read failed",
+        true,
+      ),
+    ).toBe("partial");
   });
 });
 

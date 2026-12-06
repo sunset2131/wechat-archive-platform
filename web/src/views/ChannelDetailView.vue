@@ -5,8 +5,10 @@ import {
   Activity,
   AlertTriangle,
   Cable,
+  CalendarCheck,
   ChevronDown,
   Clock,
+  Download,
   Images,
   KeyRound,
   MessageSquareText,
@@ -14,44 +16,68 @@ import {
   PanelRight,
   Pause,
   Pencil,
-  Play,
   RefreshCw,
   Search,
   ShieldCheck,
-  Terminal,
   X,
+  Zap,
 } from "lucide-vue-next";
 import { api, formatDuration, statusLabel, statusTone } from "../api";
-import type { Channel, Conversation, MediaBackfillJob, Run, RunLog, SnapshotPolicy } from "../types";
+import type {
+  Channel,
+  ChannelSourceItem,
+  MediaBackfillJob,
+  MessageFilterParams,
+  Run,
+  RunLog,
+  SnapshotPolicy,
+} from "../types";
 import { accessNeedsAttention, resolveMainEndpoint } from "../access";
 import { senderAvatarClass } from "../chat";
+import {
+  cloneFilterDraft,
+  createEmptyFilterDraft,
+  type MessageFilterDraft,
+} from "../messageFilters";
 import {
   backfillStatusLabel,
   computeBackfillProgress,
   isBackfillActive,
 } from "../media";
-import { formatAbsolute, runStartDisplay, scheduleLast, scheduleNext } from "../time";
+import { runStartDisplay, scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
-import { useWorkspace } from "../stores/workspace";
+import { isFavoriteChannel, useWorkspace } from "../stores/workspace";
 import {
   visibleSnapshotPolicyError,
   visibleSnapshotPolicyStatus,
 } from "../snapshotPolicy";
+import { nextTablistIndex, useIsDesktop } from "../modal";
+import type { LoadedRunLogState } from "../runs";
 import ChatReader from "../components/ChatReader.vue";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
+import ChannelExportModal from "../components/ChannelExportModal.vue";
 import ChannelMediaBackfillCard from "../components/ChannelMediaBackfillCard.vue";
 import CredentialVaultModal from "../components/CredentialVaultModal.vue";
 import StatusPill from "../components/ui/StatusPill.vue";
 import CopyCodeBlock from "../components/ui/CopyCodeBlock.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
+import FavoriteButton from "../components/ui/FavoriteButton.vue";
+import ModalDialog from "../components/ui/ModalDialog.vue";
+import RunLogViewer from "../components/ui/RunLogViewer.vue";
 
-type ChannelSourceItem = Conversation & { conversation_id: number; archived_count: number };
+const CHANNEL_TABS = [
+  { id: "chats", label: "归档阅读" },
+  { id: "runs", label: "运行记录" },
+  { id: "access", label: "API 接入" },
+] as const;
+type ChannelTabId = (typeof CHANNEL_TABS)[number]["id"];
 
 const route = useRoute();
 const ui = useUi();
 const workspace = useWorkspace();
 const now = useNow();
+const isDesktop = useIsDesktop();
 
 const channelId = computed(() => Number(route.params.id));
 const channel = ref<Channel | null>(null);
@@ -59,7 +85,8 @@ const allowPartialSnapshot = ref(false);
 const sources = ref<ChannelSourceItem[]>([]);
 const runs = ref<Run[]>([]);
 const selected = ref<ChannelSourceItem | null>(null);
-const tab = ref<"chats" | "runs" | "access">("chats");
+const tab = ref<ChannelTabId>("chats");
+const tabButtonRefs = ref<Partial<Record<ChannelTabId, HTMLButtonElement | null>>>({});
 const loading = ref(true);
 const error = ref("");
 
@@ -75,7 +102,10 @@ const activeRun = ref<Run | null>(null);
 const runLogs = ref<RunLog[]>([]);
 const runLogsLoading = ref(false);
 const runLogsError = ref("");
+const mobileRunLogsOpen = ref(false);
 let runLogToken = 0;
+let loadedRunLogState: LoadedRunLogState | null = null;
+let unmounted = false;
 
 // Per-channel historical media backfill state
 const chatReaderRef = ref<InstanceType<typeof ChatReader> | null>(null);
@@ -88,6 +118,11 @@ let backfillToken = 0;
 let backfillPollTimer: number | undefined;
 const BACKFILL_POLL_MS = 2500;
 
+// Scoped export & inherited reader filter state
+const exportModalOpen = ref(false);
+const activeReaderFilterDraft = ref<MessageFilterDraft>(createEmptyFilterDraft());
+const activeReaderFilters = ref<MessageFilterParams>({});
+
 // Actions & rotation dropdown
 const actionBusy = ref(false);
 const rotatingToken = ref(false);
@@ -95,6 +130,7 @@ const rotatingDb = ref(false);
 const rotating = computed(() => rotatingToken.value || rotatingDb.value);
 const rotateMenuOpen = ref(false);
 const rotateMenuRef = ref<HTMLElement | null>(null);
+const rotateMenuBtnRef = ref<HTMLButtonElement | null>(null);
 
 let detailToken = 0;
 
@@ -136,12 +172,11 @@ const showToolbarBackfillStrip = computed(() => backfillDrawerOpen.value);
 const visibleChannelError = computed(() =>
   visibleSnapshotPolicyError(channel.value?.last_error, allowPartialSnapshot.value),
 );
-const visibleRunLogs = computed(() =>
-  runLogs.value.flatMap((log) => {
-    const message = visibleSnapshotPolicyError(log.message, allowPartialSnapshot.value);
-    return message ? [{ ...log, message }] : [];
-  }),
-);
+const isChannelFavorite = computed(() => {
+  if (!channel.value) return false;
+  const fromStore = workspace.channels.find((item) => item.id === channel.value?.id);
+  return fromStore ? isFavoriteChannel(fromStore) : isFavoriteChannel(channel.value);
+});
 
 function visibleRunError(run: Run | null | undefined) {
   return visibleSnapshotPolicyError(run?.error, allowPartialSnapshot.value);
@@ -180,10 +215,6 @@ function runTime(run: Run) {
   return runStartDisplay(run, timeZone.value);
 }
 
-function logTime(log: RunLog) {
-  return formatAbsolute(log.ts, { timeZone: timeZone.value, seconds: true });
-}
-
 function stopBackfillPolling() {
   if (backfillPollTimer !== undefined) {
     window.clearTimeout(backfillPollTimer);
@@ -211,7 +242,8 @@ async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } 
     if (token !== backfillToken || channelId.value !== id) return;
     backfillJob.value = job;
     backfillError.value = "";
-    if (options.autoExpand && job && (isBackfillActive(job) || job.status === "paused")) {
+    const isDesktop = typeof window === "undefined" || window.innerWidth >= 1024;
+    if (options.autoExpand && isDesktop && job && (isBackfillActive(job) || job.status === "paused")) {
       backfillDrawerOpen.value = true;
     }
     if (wasActive && job && !isBackfillActive(job)) {
@@ -315,6 +347,7 @@ function refreshCurrentChat() {
 async function load() {
   const token = ++detailToken;
   const id = channelId.value;
+  const startFavSeq = workspace._favoriteMutationSeq;
   loading.value = true;
   error.value = "";
   try {
@@ -325,17 +358,20 @@ async function load() {
       api<SnapshotPolicy>("/settings/snapshot-policy").catch(() => null),
     ]);
     if (token !== detailToken || channelId.value !== id) return;
-    channel.value = detail;
-    allowPartialSnapshot.value = snapshotPolicy?.allow_partial_snapshot ?? false;
+    channel.value = workspace.syncChannelDetail(detail, startFavSeq);
+    if (snapshotPolicy) {
+      allowPartialSnapshot.value = snapshotPolicy.allow_partial_snapshot;
+    }
     sources.value = sourceList;
     runs.value = runList;
 
-    // Preserve currently selected conversation if still in whitelist
     if (selected.value) {
       const stillThere = sourceList.find((item) => item.id === selected.value?.id);
       selected.value = stillThere || sourceList[0] || null;
     } else if (sourceList.length) {
-      selected.value = [...sourceList].sort((a, b) => (b.archived_count || 0) - (a.archived_count || 0))[0];
+      selected.value = [...sourceList].sort(
+        (a, b) => (b.archived_count || 0) - (a.archived_count || 0),
+      )[0];
     }
 
     if (activeRun.value) {
@@ -343,6 +379,9 @@ async function load() {
       activeRun.value = refreshedRun || runList[0] || null;
     } else if (runList.length) {
       activeRun.value = runList[0];
+    }
+    if (!activeRun.value) {
+      clearRunLogsAndInvalidate();
     }
     void loadBackfill({ silent: true, autoExpand: true });
     void workspace.refreshChannels().catch(() => {});
@@ -353,34 +392,181 @@ async function load() {
   }
 }
 
-async function loadRunLogs(run: Run | null) {
-  const token = ++runLogToken;
+async function toggleChannelFavorite() {
+  const target = channel.value;
+  if (!target) return;
+  try {
+    const result = await workspace.toggleFavorite({
+      id: target.id,
+      is_favorite: isChannelFavorite.value,
+    });
+    if (result.skipped) return;
+    if (channel.value && channel.value.id === target.id) {
+      channel.value = { ...channel.value, is_favorite: result.isFavorite };
+    }
+    ui.success(
+      result.isFavorite ? `已收藏置顶「${target.name}」` : `已取消收藏「${target.name}」`,
+    );
+  } catch (e) {
+    ui.error("更新收藏状态失败", (e as Error).message);
+  }
+}
+
+function onReaderFiltersChange(payload: {
+  draft: MessageFilterDraft;
+  filters: MessageFilterParams;
+}) {
+  activeReaderFilterDraft.value = cloneFilterDraft(payload.draft);
+  activeReaderFilters.value = { ...payload.filters };
+}
+
+function openExportModal() {
+  const current = chatReaderRef.value?.getActiveFilterState();
+  if (current) {
+    activeReaderFilterDraft.value = cloneFilterDraft(current.draft);
+    activeReaderFilters.value = { ...current.filters };
+  }
+  exportModalOpen.value = true;
+}
+
+function clearRunLogsAndInvalidate() {
+  runLogToken += 1;
+  loadedRunLogState = null;
   runLogs.value = [];
   runLogsError.value = "";
+  runLogsLoading.value = false;
+  mobileRunLogsOpen.value = false;
+}
+
+async function loadRunLogs(run: Run | null, options: { preserveLogs?: boolean } = {}) {
   if (!run) {
-    runLogsLoading.value = false;
+    clearRunLogsAndInvalidate();
     return;
   }
-  runLogsLoading.value = true;
+  const preserveLogs = options.preserveLogs ?? false;
+  const id = channelId.value;
+  const token = ++runLogToken;
+
+  if (!preserveLogs) {
+    loadedRunLogState = null;
+    runLogs.value = [];
+    runLogsError.value = "";
+    runLogsLoading.value = true;
+  } else {
+    runLogsError.value = "";
+    runLogsLoading.value = false;
+  }
+
   try {
     const result = await api<RunLog[]>(`/runs/${run.id}/logs`);
-    if (token !== runLogToken) return;
+    if (
+      unmounted ||
+      token !== runLogToken ||
+      channelId.value !== id ||
+      activeRun.value?.id !== run.id
+    ) {
+      return;
+    }
     runLogs.value = result;
+    runLogsError.value = "";
+    loadedRunLogState = {
+      runId: run.id,
+      logCount: run.log_count,
+      status: run.status,
+      fetchedCount: result.length,
+      hasError: false,
+    };
   } catch (e) {
-    if (token === runLogToken) runLogsError.value = (e as Error).message;
+    if (
+      unmounted ||
+      token !== runLogToken ||
+      channelId.value !== id ||
+      activeRun.value?.id !== run.id
+    ) {
+      return;
+    }
+    runLogsError.value = (e as Error).message;
+    if (!preserveLogs) {
+      runLogs.value = [];
+    }
+    loadedRunLogState = {
+      runId: run.id,
+      logCount: loadedRunLogState?.runId === run.id ? loadedRunLogState.logCount : run.log_count,
+      status: loadedRunLogState?.runId === run.id ? loadedRunLogState.status : run.status,
+      fetchedCount: runLogs.value.length,
+      hasError: true,
+    };
   } finally {
     if (token === runLogToken) runLogsLoading.value = false;
   }
 }
 
-watch(
-  [tab, activeRun],
-  ([currentTab, run]) => {
-    if (currentTab === "runs" && run) {
-      void loadRunLogs(run);
-    }
-  },
-);
+function selectRun(run: Run) {
+  const isSameRun = activeRun.value?.id === run.id;
+  activeRun.value = run;
+  if (!isDesktop.value) {
+    mobileRunLogsOpen.value = true;
+  }
+  if (isSameRun && tab.value === "runs") {
+    const preserveLogs =
+      loadedRunLogState?.runId === run.id &&
+      (runLogs.value.length > 0 || !loadedRunLogState.hasError);
+    void loadRunLogs(run, { preserveLogs });
+  }
+}
+
+function retryRunLogs() {
+  if (!activeRun.value) return;
+  const preserveLogs = loadedRunLogState?.runId === activeRun.value.id && runLogs.value.length > 0;
+  void loadRunLogs(activeRun.value, { preserveLogs });
+}
+
+function openMobileSources() {
+  if (!isDesktop.value) {
+    mobileSourcesOpen.value = true;
+  }
+}
+
+function setTabButtonRef(id: ChannelTabId, el: unknown) {
+  tabButtonRefs.value[id] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  const nextIdx = nextTablistIndex(index, CHANNEL_TABS.length, event.key);
+  if (nextIdx === null) return;
+  event.preventDefault();
+  const nextTab = CHANNEL_TABS[nextIdx];
+  tab.value = nextTab.id;
+  tabButtonRefs.value[nextTab.id]?.focus();
+}
+
+watch([tab, activeRun], ([currentTab, run]) => {
+  if (!run) {
+    clearRunLogsAndInvalidate();
+    return;
+  }
+  if (currentTab === "runs") {
+    const preserveLogs =
+      loadedRunLogState?.runId === run.id &&
+      (runLogs.value.length > 0 || !loadedRunLogState.hasError);
+    void loadRunLogs(run, { preserveLogs });
+  } else {
+    runLogToken += 1;
+    runLogsLoading.value = false;
+  }
+});
+
+watch(tab, (currentTab) => {
+  if (currentTab !== "chats") mobileSourcesOpen.value = false;
+  if (currentTab !== "runs") mobileRunLogsOpen.value = false;
+});
+
+watch(isDesktop, (desktop) => {
+  if (desktop) {
+    mobileSourcesOpen.value = false;
+    mobileRunLogsOpen.value = false;
+  }
+});
 
 async function toggleEnabled() {
   if (!channel.value || actionBusy.value) return;
@@ -414,7 +600,11 @@ async function runNow() {
 }
 
 async function rotateToken() {
+  const fromMenu = rotateMenuOpen.value;
   rotateMenuOpen.value = false;
+  if (fromMenu) {
+    rotateMenuBtnRef.value?.focus();
+  }
   const target = channel.value;
   if (!target || rotating.value || credential.value) return;
   const accepted = await ui.confirm({
@@ -446,7 +636,11 @@ async function rotateToken() {
 }
 
 async function rotateDb() {
+  const fromMenu = rotateMenuOpen.value;
   rotateMenuOpen.value = false;
+  if (fromMenu) {
+    rotateMenuBtnRef.value?.focus();
+  }
   const target = channel.value;
   if (!target || rotating.value || credential.value) return;
   const accepted = await ui.confirm({
@@ -501,9 +695,16 @@ function onDocClick(event: MouseEvent) {
   }
 }
 
+function onDocKeydown(event: KeyboardEvent) {
+  if (rotateMenuOpen.value && event.key === "Escape") {
+    event.preventDefault();
+    rotateMenuOpen.value = false;
+    rotateMenuBtnRef.value?.focus();
+  }
+}
+
 watch(channelId, () => {
   detailToken += 1;
-  runLogToken += 1;
   backfillToken += 1;
   stopBackfillPolling();
   channel.value = null;
@@ -511,22 +712,28 @@ watch(channelId, () => {
   runs.value = [];
   selected.value = null;
   activeRun.value = null;
-  runLogs.value = [];
-  runLogsError.value = "";
+  mobileSourcesOpen.value = false;
+  clearRunLogsAndInvalidate();
   backfillJob.value = null;
   backfillError.value = "";
   backfillDrawerOpen.value = false;
+  exportModalOpen.value = false;
+  activeReaderFilterDraft.value = createEmptyFilterDraft();
+  activeReaderFilters.value = {};
   error.value = "";
   void load();
 });
 
 onMounted(() => {
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKeydown);
   void load();
 });
 
 onUnmounted(() => {
+  unmounted = true;
   document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKeydown);
   stopBackfillPolling();
   runLogToken += 1;
   backfillToken += 1;
@@ -534,37 +741,45 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
-    <div v-if="loading && !channel" class="flex flex-1 items-center justify-center">
-      <span class="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+  <div class="flex h-full min-h-0 flex-col overflow-hidden bg-surface">
+    <!-- Loading Channel -->
+    <div v-if="loading && !channel" class="flex flex-1 flex-col items-center justify-center gap-3">
+      <span class="h-6 w-6 animate-spin rounded-full border-2 border-outline-variant border-t-primary" />
+      <span class="text-[13px] text-on-surface-variant">正在加载通道工作台...</span>
     </div>
 
-    <div v-else-if="error && !channel" class="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-      <AlertTriangle class="h-6 w-6 text-danger" />
-      <p class="text-xs text-danger">{{ error }}</p>
-      <button type="button" class="wa-btn" @click="load">重试</button>
+    <!-- Error Loading Channel -->
+    <div v-else-if="error && !channel" class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <div class="flex h-12 w-12 items-center justify-center rounded-[16px] bg-error-container text-on-error-container">
+        <AlertTriangle class="h-6 w-6" />
+      </div>
+      <p class="text-[13.5px] font-semibold text-error">{{ error }}</p>
+      <button type="button" class="md-btn-tonal md-btn-sm" @click="load">
+        <RefreshCw class="h-3.5 w-3.5" />
+        重试
+      </button>
     </div>
 
     <template v-else-if="channel">
-      <!-- Compact Channel Studio Toolbar -->
-      <div class="shrink-0 border-b border-line bg-surface px-4 py-2.5 lg:px-6">
+      <!-- M3 Channel Studio Toolbar -->
+      <div class="shrink-0 border-b border-outline-variant/50 bg-surface-low px-4 py-3 lg:px-6">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <!-- Left: Identity + Mode Tabs -->
+          <!-- Left: Channel Identity & Mode Connected Button Group -->
           <div class="flex min-w-0 flex-wrap items-center gap-3">
             <div class="flex min-w-0 items-center gap-2.5">
               <div
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-xs font-semibold"
+                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] text-[14px] font-bold"
                 :class="
                   channel.enabled
-                    ? 'border-accent/25 bg-accent/10 text-accent'
-                    : 'border-line bg-subtle text-ink-3'
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'bg-surface-high text-on-surface-variant'
                 "
               >
                 {{ channel.name.slice(0, 1) }}
               </div>
               <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <h1 class="truncate text-sm font-semibold text-ink">{{ channel.name }}</h1>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h1 class="md-title-md truncate text-on-surface">{{ channel.name }}</h1>
                   <StatusPill
                     :tone="statusTone(displayedChannelStatus(channel))"
                     :label="statusLabel(displayedChannelStatus(channel))"
@@ -573,7 +788,7 @@ onUnmounted(() => {
                   />
                   <span
                     v-if="!channel.enabled"
-                    class="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-3"
+                    class="rounded-full bg-surface-high px-2 py-0.5 text-[10.5px] font-semibold text-on-surface-variant"
                   >
                     已暂停
                   </span>
@@ -581,63 +796,90 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div class="h-4 w-px bg-line hidden sm:block" />
-
-            <!-- Mode Switcher -->
-            <div class="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-xs">
+            <!-- M3 Connected Button Group Mode Switcher -->
+            <div
+              class="md-connected-group"
+              role="tablist"
+              aria-orientation="horizontal"
+              aria-label="通道工作台视图切换"
+            >
               <button
+                v-for="(item, idx) in CHANNEL_TABS"
+                :id="`channel-tab-${item.id}`"
+                :key="item.id"
+                :ref="(el) => setTabButtonRef(item.id, el)"
                 type="button"
-                class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors"
-                :class="tab === 'chats' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-2 hover:text-ink'"
-                @click="tab = 'chats'"
+                role="tab"
+                :aria-selected="tab === item.id"
+                :aria-controls="`channel-panel-${item.id}`"
+                :tabindex="tab === item.id ? 0 : -1"
+                class="md-connected-item"
+                :class="tab === item.id ? 'md-connected-item-active' : ''"
+                @click="tab = item.id"
+                @keydown="onTabKeydown($event, idx)"
               >
-                <MessageSquareText class="h-3.5 w-3.5" />
-                归档阅读
-                <span class="tabular font-mono text-[10px] text-ink-3">{{ sources.length }}</span>
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors"
-                :class="tab === 'runs' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-2 hover:text-ink'"
-                @click="tab = 'runs'"
-              >
-                <Activity class="h-3.5 w-3.5" />
-                运行记录
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors"
-                :class="tab === 'access' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-2 hover:text-ink'"
-                @click="tab = 'access'"
-              >
-                <Cable class="h-3.5 w-3.5" />
-                API 接入
-                <span v-if="accessWarning" class="h-1.5 w-1.5 rounded-full bg-warn" />
+                <MessageSquareText v-if="item.id === 'chats'" class="h-3.5 w-3.5" />
+                <Activity v-else-if="item.id === 'runs'" class="h-3.5 w-3.5" />
+                <Cable v-else class="h-3.5 w-3.5" />
+                <span>{{ item.label }}</span>
+                <span
+                  v-if="item.id === 'chats'"
+                  class="tabular font-mono text-[10.5px] opacity-80"
+                >
+                  {{ sources.length }}
+                </span>
+                <span
+                  v-else-if="item.id === 'access' && accessWarning"
+                  class="h-2 w-2 rounded-full bg-warning"
+                />
               </button>
             </div>
           </div>
 
-          <!-- Right: Actions -->
+          <!-- Right: Primary & Secondary Actions -->
           <div class="flex flex-wrap items-center gap-1.5">
             <button
               v-if="tab === 'chats'"
               type="button"
-              class="wa-btn px-2 py-1 lg:hidden"
-              @click="mobileSourcesOpen = true"
+              class="md-btn-tonal md-btn-sm lg:hidden"
+              @click="openMobileSources"
             >
               <PanelLeft class="h-3.5 w-3.5" />
-              会话
-            </button>
-
-            <button type="button" class="wa-btn" :disabled="actionBusy" @click="runNow">
-              <Play class="h-3.5 w-3.5" />
-              立即抓取
+              会话列表
             </button>
 
             <button
               type="button"
-              class="wa-btn"
-              :class="backfillDrawerOpen || backfillActive ? 'border-accent/40 bg-accent/10 text-accent' : ''"
+              class="md-btn-filled md-btn-sm"
+              :disabled="actionBusy"
+              @click="runNow"
+            >
+              <Zap class="h-3.5 w-3.5" />
+              立即抓取
+            </button>
+
+            <FavoriteButton
+              variant="pill"
+              :active="isChannelFavorite"
+              :busy="workspace.isFavoritePending(channel.id)"
+              :channel-name="channel.name"
+              @toggle="toggleChannelFavorite"
+            />
+
+            <button
+              type="button"
+              class="md-btn-sm"
+              :class="exportModalOpen ? 'md-btn-tonal' : 'md-btn-subtle'"
+              @click="openExportModal"
+            >
+              <Download class="h-3.5 w-3.5" />
+              范围导出
+            </button>
+
+            <button
+              type="button"
+              class="md-btn-sm"
+              :class="backfillDrawerOpen || backfillActive ? 'md-btn-tonal' : 'md-btn-subtle'"
               :aria-expanded="showToolbarBackfillStrip"
               @click="backfillDrawerOpen = !backfillDrawerOpen"
             >
@@ -645,63 +887,74 @@ onUnmounted(() => {
               <span>图片回填</span>
               <span
                 v-if="backfillActive"
-                class="tabular inline-flex items-center gap-1 rounded-full bg-info/15 px-1.5 py-0.5 font-mono text-[10px] text-info"
+                class="tabular inline-flex items-center gap-1 rounded-full bg-info-container px-1.5 py-0.5 font-mono text-[10px] font-bold text-on-info-container"
               >
                 <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-info" />
-                {{ backfillProgress.total > 0 ? `${backfillProgress.percent}%` : backfillStatusLabel(backfillJob?.status) }}
+                {{
+                  backfillProgress.total > 0
+                    ? `${backfillProgress.percent}%`
+                    : backfillStatusLabel(backfillJob?.status)
+                }}
               </span>
               <span
                 v-else-if="backfillJob?.status === 'paused'"
-                class="rounded-full bg-warn/15 px-1.5 py-0.5 text-[10px] text-warn"
+                class="rounded-full bg-warning-container px-1.5 py-0.5 text-[10px] font-bold text-on-warning-container"
               >
                 已暂停
               </span>
             </button>
 
-            <button type="button" class="wa-btn" :disabled="actionBusy" @click="toggleEnabled">
+            <button
+              type="button"
+              class="md-btn-subtle md-btn-sm"
+              :disabled="actionBusy"
+              @click="toggleEnabled"
+            >
               <Pause v-if="channel.enabled" class="h-3.5 w-3.5" />
-              <Play v-else class="h-3.5 w-3.5" />
+              <CalendarCheck v-else class="h-3.5 w-3.5" />
               {{ channel.enabled ? "暂停" : "启用" }}
             </button>
 
-            <RouterLink :to="`/channels/${channel.id}/edit`" class="wa-btn">
+            <RouterLink :to="`/channels/${channel.id}/edit`" class="md-btn-subtle md-btn-sm">
               <Pencil class="h-3.5 w-3.5" />
               编辑
             </RouterLink>
 
-            <!-- Rotate Credentials Dropdown -->
+            <!-- Rotate Credentials M3 Menu -->
             <div ref="rotateMenuRef" class="relative">
               <button
+                ref="rotateMenuBtnRef"
                 type="button"
-                class="wa-btn"
+                class="md-btn-subtle md-btn-sm"
                 :disabled="rotating"
+                :aria-expanded="rotateMenuOpen"
                 @click="rotateMenuOpen = !rotateMenuOpen"
               >
                 <KeyRound class="h-3.5 w-3.5" />
                 <span class="hidden sm:inline">凭据</span>
-                <ChevronDown class="h-3 w-3 text-ink-3" />
+                <ChevronDown class="h-3.5 w-3.5 opacity-70" />
               </button>
-              <Transition name="fade">
+              <Transition name="m3-dialog">
                 <div
                   v-if="rotateMenuOpen"
-                  class="absolute right-0 top-9 z-40 w-48 rounded-xl border border-line bg-elevated p-1.5 shadow-popover"
+                  class="absolute right-0 top-10 z-40 w-52 rounded-[20px] border border-outline-variant/60 bg-surface-high p-1.5 shadow-m3-3"
                 >
                   <button
                     type="button"
-                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle"
+                    class="flex w-full items-center gap-2.5 rounded-[14px] px-3 py-2 text-left text-[12.5px] font-medium text-on-surface transition-colors hover:bg-on-surface/[0.06]"
                     :disabled="rotating"
                     @click="rotateToken"
                   >
-                    <KeyRound class="h-3.5 w-3.5 text-accent" />
+                    <KeyRound class="h-4 w-4 text-primary" />
                     轮换 API Token
                   </button>
                   <button
                     type="button"
-                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle"
+                    class="flex w-full items-center gap-2.5 rounded-[14px] px-3 py-2 text-left text-[12.5px] font-medium text-on-surface transition-colors hover:bg-on-surface/[0.06]"
                     :disabled="rotating"
                     @click="rotateDb"
                   >
-                    <ShieldCheck class="h-3.5 w-3.5 text-info" />
+                    <ShieldCheck class="h-4 w-4 text-tertiary" />
                     轮换 PG 只读密码
                   </button>
                 </div>
@@ -711,9 +964,10 @@ onUnmounted(() => {
             <button
               v-if="tab === 'chats'"
               type="button"
-              class="wa-btn-ghost hidden px-2 py-1 xl:inline-flex"
-              :class="inspectorOpen ? 'bg-subtle text-ink' : ''"
+              class="md-icon-btn hidden h-8 w-8 xl:inline-flex"
+              :class="inspectorOpen ? 'bg-secondary-container text-on-secondary-container' : ''"
               title="切换右侧通道信息栏"
+              aria-label="切换右侧通道信息栏"
               @click="inspectorOpen = !inspectorOpen"
             >
               <PanelRight class="h-4 w-4" />
@@ -724,29 +978,36 @@ onUnmounted(() => {
         <!-- Inline Alert Strips -->
         <div
           v-if="visibleChannelError"
-          class="mt-2 flex items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-1.5 text-[11px] text-danger"
+          role="alert"
+          class="mt-2.5 flex items-center gap-2 rounded-[14px] bg-error-container px-3.5 py-2 text-[12px] font-medium text-on-error-container"
         >
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <AlertTriangle class="h-4 w-4 shrink-0" />
           <span class="truncate">{{ visibleChannelError }}</span>
         </div>
 
         <div
           v-if="accessWarning && tab !== 'access'"
-          class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-warn/25 bg-warn/10 px-3 py-1.5 text-[11px] text-warn"
+          class="mt-2.5 flex items-center justify-between gap-2 rounded-[14px] bg-warning-container px-3.5 py-2 text-[12px] font-medium text-on-warning-container"
         >
-          <div class="flex items-center gap-2 min-w-0">
-            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <div class="flex min-w-0 items-center gap-2">
+            <AlertTriangle class="h-4 w-4 shrink-0" />
             <span class="truncate">
-              只读 API 接入状态需要确认（{{ channel.api_access?.restart_hint || channel.api_access?.error || "请检查端口或共享开关" }}）。
+              只读 API 接入状态需要确认（{{
+                channel.api_access?.restart_hint || channel.api_access?.error || "请检查端口或共享开关"
+              }}）。
             </span>
           </div>
-          <button type="button" class="shrink-0 font-medium underline" @click="tab = 'access'">
+          <button
+            type="button"
+            class="shrink-0 font-bold underline"
+            @click="tab = 'access'"
+          >
             查看详情
           </button>
         </div>
 
         <!-- Expandable Per-Channel Media Backfill Control Strip -->
-        <div v-if="showToolbarBackfillStrip && tab !== 'runs'" class="mt-2.5">
+        <div v-if="showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
           <ChannelMediaBackfillCard
             :channel-name="channel.name"
             :job="backfillJob"
@@ -768,20 +1029,35 @@ onUnmounted(() => {
       </div>
 
       <!-- TAB 1: THREE-PANE ARCHIVE READER -->
-      <div v-if="tab === 'chats'" class="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        v-if="tab === 'chats'"
+        id="channel-panel-chats"
+        role="tabpanel"
+        aria-labelledby="channel-tab-chats"
+        class="relative flex min-h-0 flex-1 overflow-hidden"
+      >
         <!-- Desktop Whitelist Sidebar -->
-        <aside class="hidden w-[280px] shrink-0 flex-col border-r border-line bg-surface lg:flex">
-          <div class="space-y-2 border-b border-line p-3">
+        <aside class="hidden w-[296px] shrink-0 flex-col border-r border-outline-variant/50 bg-surface-low lg:flex">
+          <div class="space-y-2.5 border-b border-outline-variant/50 p-3.5">
             <div class="relative">
-              <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+              <Search class="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
               <input
                 v-model="sourceQuery"
-                class="wa-input-sm pl-8"
+                class="md-search-pill py-1.5 pl-9 pr-8 text-[12.5px]"
                 placeholder="筛选白名单会话..."
               />
+              <button
+                v-if="sourceQuery"
+                type="button"
+                class="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-on-surface/10"
+                aria-label="清空会话搜索"
+                @click="sourceQuery = ''"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
             </div>
-            <div class="flex items-center justify-between gap-1.5">
-              <div class="inline-flex rounded-md border border-line bg-canvas p-0.5 text-[10.5px]">
+            <div class="flex items-center justify-between gap-2">
+              <div class="md-connected-group p-0.5">
                 <button
                   v-for="opt in [
                     { id: 'all', label: '全部' },
@@ -790,8 +1066,8 @@ onUnmounted(() => {
                   ] as const"
                   :key="opt.id"
                   type="button"
-                  class="rounded px-2 py-0.5 font-medium transition-colors"
-                  :class="sourceKind === opt.id ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink-2'"
+                  class="md-connected-item px-2.5 py-1 text-[11px]"
+                  :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
                   @click="sourceKind = opt.id"
                 >
                   {{ opt.label }}
@@ -799,7 +1075,7 @@ onUnmounted(() => {
               </div>
               <button
                 type="button"
-                class="text-[10.5px] text-ink-3 hover:text-ink"
+                class="rounded-full px-2 py-1 text-[11px] font-semibold text-on-surface-variant transition-colors hover:bg-on-surface/[0.06] hover:text-on-surface"
                 @click="sourceSort = sourceSort === 'count' ? 'name' : 'count'"
               >
                 {{ sourceSort === "count" ? "按消息数" : "按名称" }}
@@ -807,24 +1083,24 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="flex-1 space-y-0.5 overflow-y-auto p-2 scroll-thin">
+          <div class="flex-1 space-y-1 overflow-y-auto p-2.5 scroll-thin">
             <button
               v-for="item in filteredSources"
               :key="item.conversation_id"
               type="button"
-              class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors"
+              class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition-all duration-150"
               :class="
                 selected?.id === item.id
-                  ? 'bg-accent/10 text-ink'
-                  : 'text-ink-2 hover:bg-subtle hover:text-ink'
+                  ? 'bg-secondary-container text-on-secondary-container shadow-m3-1'
+                  : 'text-on-surface hover:bg-on-surface/[0.06]'
               "
               @click="selectSource(item)"
             >
               <div
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold"
+                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] text-[13px] font-bold"
                 :class="
                   selected?.id === item.id
-                    ? 'bg-accent text-accent-fg'
+                    ? 'bg-primary text-on-primary'
                     : senderAvatarClass(item.username || item.display_name)
                 "
               >
@@ -832,71 +1108,95 @@ onUnmounted(() => {
               </div>
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-1.5">
-                  <span class="truncate text-xs font-medium text-ink">
+                  <span class="truncate text-[13px] font-semibold">
                     {{ item.display_name || item.username }}
                   </span>
-                  <span class="tabular shrink-0 font-mono text-[10px] text-ink-3">
+                  <span class="tabular shrink-0 font-mono text-[11px] opacity-75">
                     {{ (item.archived_count || 0).toLocaleString() }}
                   </span>
                 </div>
-                <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-3">
+                <div class="mt-0.5 flex items-center gap-1.5 text-[11px] opacity-75">
                   <span>{{ item.is_group ? "群聊" : "私聊" }}</span>
-                  <span class="truncate opacity-70">{{ item.username }}</span>
+                  <span class="truncate font-mono">{{ item.username }}</span>
                 </div>
               </div>
             </button>
 
             <div
               v-if="!filteredSources.length"
-              class="px-3 py-12 text-center text-xs text-ink-3"
+              class="px-4 py-12 text-center text-[12.5px] text-on-surface-variant"
             >
-              {{ sources.length ? "无匹配会话" : "白名单为空，请编辑通道添加会话" }}
+              {{ sources.length ? "没有匹配的会话" : "白名单为空，请先编辑通道添加会话" }}
             </div>
           </div>
         </aside>
 
-        <!-- Mobile Sources Drawer -->
-        <Transition name="fade">
-          <div
-            v-if="mobileSourcesOpen"
-            class="fixed inset-0 z-50 flex lg:hidden"
-            @click.self="mobileSourcesOpen = false"
-          >
-            <div class="fixed inset-0 bg-black/45" @click="mobileSourcesOpen = false" />
-            <aside class="relative z-10 flex h-full w-72 flex-col border-r border-line bg-surface">
-              <div class="flex items-center justify-between border-b border-line px-4 py-3">
-                <span class="text-xs font-semibold text-ink">白名单会话（{{ sources.length }}）</span>
+        <!-- Mobile Sources Modal Side Sheet -->
+        <ModalDialog
+          :open="!isDesktop && mobileSourcesOpen"
+          variant="sheet-left"
+          aria-label="白名单会话列表"
+          @close="mobileSourcesOpen = false"
+        >
+          <aside class="flex h-full min-h-0 w-full flex-col bg-surface-low">
+            <div class="flex items-center justify-between border-b border-outline-variant/50 px-5 py-4">
+              <span class="md-title-sm text-on-surface">白名单会话（{{ sources.length }}）</span>
+              <button
+                type="button"
+                data-modal-initial-focus
+                class="md-icon-btn h-8 w-8"
+                aria-label="关闭会话列表"
+                @click="mobileSourcesOpen = false"
+              >
+                <X class="h-4 w-4" />
+              </button>
+            </div>
+            <div class="space-y-2 border-b border-outline-variant/50 p-3.5">
+              <input
+                v-model="sourceQuery"
+                class="md-search-pill py-1.5 text-[13px]"
+                placeholder="筛选会话..."
+              />
+              <div class="md-connected-group p-0.5">
                 <button
+                  v-for="opt in [
+                    { id: 'all', label: '全部' },
+                    { id: 'group', label: '群聊' },
+                    { id: 'private', label: '私聊' },
+                  ] as const"
+                  :key="opt.id"
                   type="button"
-                  class="rounded-md p-1 text-ink-3 hover:bg-subtle hover:text-ink"
-                  @click="mobileSourcesOpen = false"
+                  class="md-connected-item px-2.5 py-1 text-[11px]"
+                  :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
+                  @click="sourceKind = opt.id"
                 >
-                  <X class="h-4 w-4" />
+                  {{ opt.label }}
                 </button>
               </div>
-              <div class="border-b border-line p-3">
-                <input v-model="sourceQuery" class="wa-input-sm" placeholder="筛选会话..." />
-              </div>
-              <div class="flex-1 space-y-0.5 overflow-y-auto p-2 scroll-thin">
-                <button
-                  v-for="item in filteredSources"
-                  :key="item.conversation_id"
-                  type="button"
-                  class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left"
-                  :class="selected?.id === item.id ? 'bg-accent/10 text-ink' : 'hover:bg-subtle'"
-                  @click="selectSource(item)"
-                >
-                  <div class="min-w-0 flex-1">
-                    <div class="truncate text-xs font-medium text-ink">{{ item.display_name }}</div>
-                    <div class="text-[10.5px] text-ink-3">
-                      {{ item.is_group ? "群聊" : "私聊" }} · {{ item.archived_count }} 条
-                    </div>
+            </div>
+            <div class="flex-1 space-y-1 overflow-y-auto p-2.5 scroll-thin">
+              <button
+                v-for="item in filteredSources"
+                :key="item.conversation_id"
+                type="button"
+                class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left"
+                :class="
+                  selected?.id === item.id
+                    ? 'bg-secondary-container text-on-secondary-container'
+                    : 'text-on-surface hover:bg-on-surface/[0.06]'
+                "
+                @click="selectSource(item)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="truncate text-[13px] font-semibold">{{ item.display_name }}</div>
+                  <div class="text-[11px] opacity-75">
+                    {{ item.is_group ? "群聊" : "私聊" }} · {{ item.archived_count }} 条
                   </div>
-                </button>
-              </div>
-            </aside>
-          </div>
-        </Transition>
+                </div>
+              </button>
+            </div>
+          </aside>
+        </ModalDialog>
 
         <!-- Center Chat Reader Canvas -->
         <div class="min-w-0 flex-1 overflow-hidden">
@@ -905,70 +1205,91 @@ onUnmounted(() => {
             :channel-id="channel.id"
             :conversation="selected"
             :timezone="channel.timezone"
+            @filters-change="onReaderFiltersChange"
+            @open-export="openExportModal"
           />
         </div>
 
-        <!-- Right Collapsible Channel Inspector (XL) -->
+        <!-- Right Collapsible M3 Inspector Side Sheet (XL) -->
         <aside
           v-if="inspectorOpen"
-          class="hidden w-[300px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-line bg-surface p-4 scroll-thin xl:flex"
+          class="hidden w-[316px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-outline-variant/50 bg-surface-low p-5 scroll-thin xl:flex"
         >
           <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold text-ink">通道概览</span>
+            <span class="md-title-sm text-on-surface">通道概览</span>
             <button
               type="button"
-              class="rounded-md p-1 text-ink-3 hover:bg-subtle hover:text-ink"
+              class="md-icon-btn h-8 w-8"
+              aria-label="关闭通道概览"
               @click="inspectorOpen = false"
             >
-              <X class="h-3.5 w-3.5" />
+              <X class="h-4 w-4" />
             </button>
           </div>
 
-          <p class="text-xs leading-relaxed text-ink-2">
+          <p class="text-[12.5px] leading-relaxed text-on-surface-variant">
             {{ channel.description || "未填写通道描述" }}
           </p>
 
-          <div class="space-y-2.5 rounded-xl border border-line bg-canvas/80 p-3 text-xs">
+          <div class="space-y-3 rounded-[18px] bg-surface-lowest p-4 text-[12.5px] shadow-m3-1">
             <div>
-              <div class="text-[10.5px] text-ink-3">上次运行</div>
-              <div class="tabular mt-0.5 font-medium text-ink">{{ lastRun?.absolute }}</div>
-              <div v-if="lastRun?.relative" class="text-[10.5px] text-ink-3">{{ lastRun.relative }}</div>
-            </div>
-            <div class="border-t border-line pt-2.5">
-              <div class="text-[10.5px] text-ink-3">下次排程</div>
-              <div class="tabular mt-0.5 font-medium text-ink">{{ nextRun?.absolute }}</div>
-              <div v-if="nextRun?.label" class="mt-0.5 text-[10.5px] font-medium" :class="nextRun.status === 'due' ? 'text-warn' : 'text-ink-3'">
-                <Clock class="mr-0.5 inline h-3 w-3" />{{ nextRun.label }}
+              <div class="text-[11px] font-medium text-on-surface-variant">上次运行</div>
+              <div class="tabular mt-0.5 font-semibold text-on-surface">{{ lastRun?.absolute }}</div>
+              <div v-if="lastRun?.relative" class="text-[11px] text-on-surface-variant">
+                {{ lastRun.relative }}
               </div>
-              <div v-else-if="nextRun?.relative" class="text-[10.5px] text-ink-3">{{ nextRun.relative }}</div>
             </div>
-            <div class="grid grid-cols-2 gap-2 border-t border-line pt-2.5 text-[11px]">
+            <div class="border-t border-outline-variant/45 pt-3">
+              <div class="text-[11px] font-medium text-on-surface-variant">下次排程</div>
+              <div class="tabular mt-0.5 font-semibold text-on-surface">{{ nextRun?.absolute }}</div>
+              <div
+                v-if="nextRun?.label"
+                class="mt-0.5 text-[11px] font-semibold"
+                :class="nextRun.status === 'due' ? 'text-warning' : 'text-on-surface-variant'"
+              >
+                <Clock class="mr-1 inline h-3 w-3" />{{ nextRun.label }}
+              </div>
+              <div v-else-if="nextRun?.relative" class="text-[11px] text-on-surface-variant">
+                {{ nextRun.relative }}
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3 border-t border-outline-variant/45 pt-3 text-[12px]">
               <div>
-                <div class="text-ink-3">周期</div>
-                <div class="tabular font-medium text-ink">每 {{ channel.interval_minutes }} 分钟</div>
+                <div class="text-[11px] text-on-surface-variant">周期</div>
+                <div class="tabular mt-0.5 font-semibold text-on-surface">
+                  每 {{ channel.interval_minutes }} 分钟
+                </div>
               </div>
               <div>
-                <div class="text-ink-3">时区</div>
-                <div class="truncate font-mono text-[10.5px] text-ink">{{ timeZone }}</div>
+                <div class="text-[11px] text-on-surface-variant">时区</div>
+                <div class="mt-0.5 truncate font-mono text-[11px] font-medium text-on-surface">
+                  {{ timeZone }}
+                </div>
               </div>
             </div>
           </div>
 
           <div v-if="mainEndpoint" class="space-y-2">
-            <div class="text-[11px] font-medium text-ink-2">共享主端口入口</div>
+            <div class="md-label-md text-on-surface-variant">共享主端口入口</div>
             <CopyCodeBlock label="Base URL" :text="mainEndpoint.apiBase" wrap />
           </div>
 
-          <button type="button" class="wa-btn w-full" @click="tab = 'access'">
-            <Cable class="h-3.5 w-3.5" />
+          <button type="button" class="md-btn-tonal w-full" @click="tab = 'access'">
+            <Cable class="h-4 w-4" />
             打开完整 API 接入指南
           </button>
         </aside>
       </div>
 
-      <!-- TAB 2: CHANNEL RUNS & SPLIT LOG TERMINAL -->
-      <div v-else-if="tab === 'runs'" class="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div class="shrink-0 border-b border-line bg-surface px-4 py-3 lg:px-6">
+      <!-- TAB 2: CHANNEL RUNS & LOG INSPECTOR -->
+      <div
+        v-else-if="tab === 'runs'"
+        id="channel-panel-runs"
+        role="tabpanel"
+        aria-labelledby="channel-tab-runs"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <div class="shrink-0 border-b border-outline-variant/50 bg-surface-low/65 px-4 py-3.5 lg:px-6">
           <ChannelMediaBackfillCard
             :channel-name="channel.name"
             :job="backfillJob"
@@ -983,154 +1304,152 @@ onUnmounted(() => {
           />
         </div>
 
-        <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-        <div class="flex min-h-0 flex-col border-b border-line bg-surface lg:w-[420px] lg:shrink-0 lg:border-b-0 lg:border-r">
-          <div class="flex items-center justify-between border-b border-line px-4 py-2.5">
-            <span class="text-xs font-semibold text-ink">最近运行（{{ runs.length }}）</span>
-            <button type="button" class="wa-btn-ghost px-2 py-1" @click="load">
-              <RefreshCw class="h-3.5 w-3.5" />
-              刷新
-            </button>
-          </div>
+        <div class="flex min-h-0 flex-1 overflow-hidden">
+          <!-- Left: Run History List -->
+          <div class="flex min-h-0 w-full flex-col border-r border-outline-variant/50 bg-surface-low lg:w-[420px] lg:shrink-0">
+            <div class="flex items-center justify-between border-b border-outline-variant/50 px-4 py-3">
+              <span class="md-title-sm text-on-surface">最近运行（{{ runs.length }}）</span>
+              <button type="button" class="md-btn-text md-btn-sm" :disabled="loading" @click="load">
+                <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
+                刷新
+              </button>
+            </div>
 
-          <div class="flex-1 divide-y divide-line overflow-y-auto scroll-thin">
-            <button
-              v-for="run in runs"
-              :key="run.id"
-              type="button"
-              class="flex w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors"
-              :class="activeRun?.id === run.id ? 'bg-accent/10' : 'hover:bg-subtle/60'"
-              @click="activeRun = run"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="tabular font-mono text-xs font-semibold text-ink">#{{ run.id }}</span>
-                  <StatusPill
-                    :tone="statusTone(displayedRunStatus(run))"
-                    :label="statusLabel(displayedRunStatus(run))"
-                    :pulse="run.status === 'running'"
-                    size="xs"
-                  />
-                  <span class="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-3">
-                    {{ run.trigger_type === "manual" ? "手动" : "定时" }}
+            <div class="flex-1 space-y-1 overflow-y-auto p-2.5 scroll-thin">
+              <button
+                v-for="run in runs"
+                :key="run.id"
+                type="button"
+                class="flex w-full flex-col gap-1.5 rounded-[18px] px-3.5 py-3 text-left transition-all duration-150"
+                :class="
+                  activeRun?.id === run.id
+                    ? 'bg-secondary-container text-on-secondary-container shadow-m3-1'
+                    : 'bg-surface-lowest/70 text-on-surface hover:bg-surface-lowest'
+                "
+                @click="selectRun(run)"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="tabular font-mono text-[12.5px] font-bold">#{{ run.id }}</span>
+                    <StatusPill
+                      :tone="statusTone(displayedRunStatus(run))"
+                      :label="statusLabel(displayedRunStatus(run))"
+                      :pulse="run.status === 'running'"
+                      size="xs"
+                    />
+                    <span class="rounded-full bg-surface-container px-2 py-0.5 text-[10.5px] font-medium text-on-surface-variant">
+                      {{ run.trigger_type === "manual" ? "手动" : "定时" }}
+                    </span>
+                  </div>
+                  <span class="tabular font-mono text-[11.5px] opacity-75">
+                    {{ formatDuration(run.duration_ms) }}
                   </span>
                 </div>
-                <span class="tabular font-mono text-[11px] text-ink-3">{{ formatDuration(run.duration_ms) }}</span>
-              </div>
-              <div class="flex items-center justify-between gap-2 text-[11px] text-ink-2">
-                <span class="tabular truncate">{{ runTime(run).primary }}</span>
-                <span class="tabular shrink-0 font-mono">
-                  扫描 {{ run.messages_seen }} ·
-                  <span class="text-accent">+{{ run.messages_inserted }}</span>
-                </span>
-              </div>
-              <div v-if="runTime(run).secondary" class="tabular text-[10.5px] text-ink-3">
-                {{ runTime(run).secondary }}
-              </div>
-              <div v-if="visibleRunError(run)" class="truncate text-[11px] text-danger">
-                {{ visibleRunError(run) }}
-              </div>
-            </button>
+                <div class="flex items-center justify-between gap-2 text-[12px] opacity-85">
+                  <span class="tabular truncate">{{ runTime(run).primary }}</span>
+                  <span class="tabular shrink-0 font-mono">
+                    扫描 {{ run.messages_seen }} ·
+                    <span class="font-bold text-primary">+{{ run.messages_inserted }}</span>
+                  </span>
+                </div>
+                <div v-if="runTime(run).secondary" class="tabular text-[11px] opacity-70">
+                  {{ runTime(run).secondary }}
+                </div>
+                <div v-if="visibleRunError(run)" class="truncate text-[11.5px] font-medium text-error">
+                  {{ visibleRunError(run) }}
+                </div>
+              </button>
 
-            <EmptyState
-              v-if="!runs.length"
-              :icon="Activity"
-              title="暂无运行记录"
-              description="点击右上角「立即抓取」或启用通道定时排程后，运行历史会显示在此处。"
+              <EmptyState
+                v-if="!runs.length"
+                :icon="Activity"
+                title="暂无运行记录"
+                description="点击上方「立即抓取」或启用通道排程后，运行历史会显示在此处。"
+              />
+            </div>
+          </div>
+
+          <!-- Desktop Right: Shared Log Inspector -->
+          <div class="hidden min-w-0 flex-1 overflow-hidden lg:flex lg:flex-col">
+            <RunLogViewer
+              :run="activeRun"
+              :channel-name="channel.name"
+              :time-zone="timeZone"
+              :logs="runLogs"
+              :loading="runLogsLoading"
+              :error="runLogsError"
+              :allow-partial-snapshot="allowPartialSnapshot"
+              @retry="retryRunLogs"
             />
           </div>
         </div>
 
-        <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
-          <template v-if="activeRun">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-5 py-3">
-              <div class="flex items-center gap-2.5">
-                <Terminal class="h-4 w-4 text-accent" />
-                <span class="font-mono text-xs font-semibold text-ink">运行 #{{ activeRun.id }} 日志</span>
-                <StatusPill
-                  :tone="statusTone(displayedRunStatus(activeRun))"
-                  :label="statusLabel(displayedRunStatus(activeRun))"
-                  size="xs"
-                />
-              </div>
-              <span class="font-mono text-[11px] text-ink-3">时区 {{ timeZone }}</span>
-            </div>
-
-            <div
-              v-if="visibleRunError(activeRun)"
-              class="border-b border-danger/25 bg-danger/10 px-5 py-2 text-xs text-danger"
-            >
-              {{ visibleRunError(activeRun) }}
-            </div>
-
-            <div class="flex-1 overflow-y-auto p-4 font-mono text-[11.5px] scroll-thin">
-              <div v-if="runLogsLoading" class="flex justify-center py-12">
-                <span class="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
-              </div>
-              <div v-else-if="runLogsError" class="flex flex-col items-center gap-3 py-12 text-center font-sans">
-                <p class="text-xs text-danger">读取运行日志失败：{{ runLogsError }}</p>
-                <button type="button" class="wa-btn" @click="loadRunLogs(activeRun)">
-                  <RefreshCw class="h-3.5 w-3.5" />
-                  重试
-                </button>
-              </div>
-              <div v-else-if="!visibleRunLogs.length" class="py-12 text-center font-sans text-xs text-ink-3">
-                本次运行暂无详细日志条目
-              </div>
-              <div v-else class="space-y-1 rounded-xl border border-line bg-surface p-3">
-                <div
-                  v-for="log in visibleRunLogs"
-                  :key="log.id"
-                  class="flex gap-3 border-b border-line/60 py-1.5 last:border-0"
-                >
-                  <span class="tabular shrink-0 whitespace-nowrap text-ink-3">{{ logTime(log) }}</span>
-                  <span
-                    class="w-16 shrink-0 font-semibold"
-                    :class="
-                      log.level === 'ERROR'
-                        ? 'text-danger'
-                        : log.level === 'WARNING'
-                          ? 'text-warn'
-                          : 'text-info'
-                    "
-                  >
-                    {{ log.level }}
-                  </span>
-                  <span class="min-w-0 break-all text-ink">{{ log.message }}</span>
-                </div>
-              </div>
-            </div>
-          </template>
-          <div v-else class="flex flex-1 items-center justify-center text-xs text-ink-3">
-            选择左侧任意一次运行查看执行日志
+        <!-- Mobile Full-Screen Log Modal Sheet -->
+        <ModalDialog
+          :open="!isDesktop && mobileRunLogsOpen && !!activeRun"
+          variant="fullscreen"
+          aria-label="运行日志详情"
+          @close="mobileRunLogsOpen = false"
+        >
+          <div v-if="activeRun" class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+            <RunLogViewer
+              :run="activeRun"
+              :channel-name="channel.name"
+              :time-zone="timeZone"
+              :logs="runLogs"
+              :loading="runLogsLoading"
+              :error="runLogsError"
+              :allow-partial-snapshot="allowPartialSnapshot"
+              show-close
+              @retry="retryRunLogs"
+              @close="mobileRunLogsOpen = false"
+            />
           </div>
-        </div>
-        </div>
+        </ModalDialog>
       </div>
 
       <!-- TAB 3: API & DATABASE ACCESS GUIDE -->
-      <div v-else class="flex-1 overflow-y-auto px-4 py-6 scroll-thin lg:px-8">
-        <div class="mx-auto max-w-5xl space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2 text-xs text-ink-2">
-              <ShieldCheck class="h-4 w-4 text-ok" />
-              <span>端点地址与绑定状态实时同步；示例仅使用占位符，不包含真实明文凭据。</span>
+      <div
+        v-else
+        id="channel-panel-access"
+        role="tabpanel"
+        aria-labelledby="channel-tab-access"
+        class="flex-1 overflow-y-auto px-4 py-6 scroll-thin lg:px-8"
+      >
+        <div class="mx-auto max-w-5xl space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-surface-container px-4 py-3.5">
+            <div class="flex items-center gap-2.5 text-[12.5px] text-on-surface-variant">
+              <ShieldCheck class="h-4 w-4 shrink-0 text-success" />
+              <span>端点地址与绑定状态实时同步；示例仅使用占位符，绝不包含真实明文凭据。</span>
             </div>
-            <div class="flex items-center gap-2">
-              <button type="button" class="wa-btn" :disabled="rotating" @click="rotateToken">
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="md-btn-tonal md-btn-sm" :disabled="rotating" @click="rotateToken">
                 <KeyRound class="h-3.5 w-3.5" />
                 轮换 API Token
               </button>
-              <button type="button" class="wa-btn" :disabled="rotating" @click="rotateDb">
+              <button type="button" class="md-btn-subtle md-btn-sm" :disabled="rotating" @click="rotateDb">
                 <ShieldCheck class="h-3.5 w-3.5" />
                 轮换 PG 密码
               </button>
             </div>
           </div>
+
           <ChannelAccessPanel :channel="channel" />
         </div>
       </div>
     </template>
+
+    <!-- Scoped Archive Export Modal -->
+    <ChannelExportModal
+      :open="exportModalOpen"
+      :channel="channel"
+      :sources="sources"
+      :current-conversation="selected"
+      :inherited-filter-draft="activeReaderFilterDraft"
+      :inherited-filters="activeReaderFilters"
+      :timezone="timeZone"
+      @close="exportModalOpen = false"
+    />
 
     <!-- One-time Credential Vault -->
     <CredentialVaultModal

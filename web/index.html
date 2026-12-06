@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-seed="cobalt">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>微信归档 · Archive Studio</title>
+    <meta name="theme-color" content="#F8F9FF" />
+    <title>微信归档 · 本地聊天归档工作台</title>
     <script>
       (function () {
+        var defaultSeed = "cobalt";
         try {
           var pref = localStorage.getItem("wa-theme") || "system";
           var dark =
@@ -13,9 +15,16 @@
             (pref === "system" &&
               window.matchMedia &&
               window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          var theme = dark ? "dark" : "light";
+          var seed = localStorage.getItem("wa-seed") || defaultSeed;
+          if (seed !== "jade" && seed !== "cobalt" && seed !== "terracotta") {
+            seed = defaultSeed;
+          }
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.dataset.seed = seed;
         } catch (e) {
           document.documentElement.dataset.theme = "light";
+          document.documentElement.dataset.seed = defaultSeed;
         }
       })();
     </script>

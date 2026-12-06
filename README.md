@@ -1,260 +1,799 @@
-# WeChat CLI
+# 微信聊天归档平台（WeChat Archive & CLI）
 
-> 二开版：微信聊天归档服务器（PostgreSQL + Web 面板 + 定时抓取）见 [README-ARCHIVE.md](README-ARCHIVE.md)。
+在 `wechat-cli` 基础上构建的单机微信聊天归档平台与本地命令行工具。微信客户端、PostgreSQL、FastAPI 服务、后台采集 Worker 与 Web 管理面板运行在同一台 Windows 主机上；其他设备或脚本可通过浏览器、通道只读 HTTP API 或 PostgreSQL 只读视图读取已归档内容。
 
-一个本地命令行工具，用于查询和导出电脑上的微信数据。支持会话、聊天记录、联系人、群成员、收藏、未读消息、搜索、统计和 HTML/Markdown 导出。
+> 后台 Worker 按已启用通道的白名单与排程采集。管理员也可在暂停排程时手动触发「立即抓取」。聊天数据与密钥在本机处理。请妥善保管 `.env` 与 `~/.wechat-cli/` 中的密钥文件。
 
-所有数据都在本机处理。初始化时提取的数据库密钥保存在本机，请勿分享 `~/.wechat-cli/all_keys.json`。
+## 目录
 
-## 安装
+- [核心能力](#核心能力)
+- [Windows 快速上手](#windows-快速上手)
+- [收藏通道与范围导出](#收藏通道与范围导出)
+- [图片抓取与历史回填](#图片抓取与历史回填)
+- [只读接入与 API 调用](#只读接入与-api-调用)
+- [命令行工具](#命令行工具)
+- [数据边界与安全建议](#数据边界与安全建议)
+- [测试与开发联调](#测试与开发联调)
+- [故障排查](#故障排查)
+- [许可证与上游归属](#许可证与上游归属)
 
-### Windows（推荐源码安装）
+---
 
-要求 Python 3.10 或更高版本。项目目录中执行：
+## 核心能力
 
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
+### Web 归档平台（推荐主入口）
+
+- **通道化白名单采集**：每个通道独立维护会话白名单、采集频率、允许时间段、运行星期、通道时区与启停状态；白名单支持点击「同步联系人」从本机微信库刷新最新备注与群名。
+- **首次与增量去重入库**：支持全量补齐与增量同步，按来源分片、来源表、表代际（`source_generation`）、`local_id` 和 `server_id` 幂等去重。
+- **任务排程与可观测性**：支持定时排程、手动「立即抓取」、暂停/恢复、运行记录与结构化运行日志；页面以通道时区的绝对时间为主展示（运行开始与日志精确到秒，距当前不足 60 分钟时补充相对提示），状态明确区分「已暂停 / 未排程 / 已到期 / 等待执行」。
+- **在线归档阅读**：私聊/群聊分离的聊天气泡视图，支持虚拟列表、向上滚动自动加载更早一页、图片缩略图/原图预览与灯箱查看。
+- **本机图片归档与历史回填**：结合微信标准附件目录与本机 `temp` 目录回查，支持旧版 XOR 与微信 4.x AES/XOR/WXGF 本地解码、鉴权访问以及按通道手动暂停/继续历史图片回填。
+- **分级只读接入**：
+  - 单通道默认共享 Web 主端口（`/api/channel/v1`，`X-Channel-Token`），即建即用；按需开启独立监听端口（`/v1`）。
+  - 单通道自动创建隔离的 PostgreSQL 只读角色与 `channel_<id>` Schema 视图（`v_sources` / `v_messages` / `v_message_media`）；另提供实例级只读角色 SQL 脚本。
+  - 管理级全局只读接口 `/api/v1/reader`（`Authorization: Bearer`），令牌可在「系统设置」创建与撤销。
+- **异常邮件通知与快照策略**：支持配置 SMTP 失败告警（连续失败阈值、冷却时间、失败/部分成功触发；未配置 SMTP 时记录 `skipped` 事件，邮件仅含状态与错误摘要，不含聊天正文），并可在设置页切换是否接受复制快照。
+
+### 本地命令行（`wechat-cli`）
+
+- 面向本机终端或脚本直接读取加密微信数据库，默认输出 JSON（支持 `--format text`），提供会话列表、聊天记录（含 `history --media` 图片解码）、关键词搜索、联系人、群成员、未读/增量消息、收藏、统计，以及 Markdown/TXT/HTML 导出与多账号批量导出。
+
+---
+
+## Windows 快速上手
+
+本平台面向 **Windows 10/11 单机部署**（微信、PostgreSQL 与归档服务同机运行）。
+
+### 1. 环境要求
+
+| 组件 | 要求 | 说明 |
+|---|---|---|
+| 操作系统 | Windows 10 / 11（64 位） | `start.ps1` 与微信 Windows 内存扫描器针对 Windows 验证 |
+| Python | Python 3.11（`py -3.11`） | `start.ps1` 默认使用 `py -3.11` 创建 `.venv311`；仅使用 CLI 时需 Python >= 3.10 |
+| Node.js / npm | Node.js 22 / npm 10 | 用于构建 `web/dist` 前端静态资源 |
+| PostgreSQL | PostgreSQL 14+ | 需允许创建表、Schema、`pg_trgm` 扩展及按通道管理只读角色 |
+| 微信客户端 | Windows 微信 4.x（已登录） | 当前 Windows 密钥扫描器已验证 `4.1.8.x` 系列 |
+| 可选工具 | `ffmpeg` / `wxkey` | 仅当需要转换 WXGF 图片或读取微信 4.x 动态图片密钥时使用，详见[图片抓取与历史回填](#图片抓取与历史回填) |
+
+### 2. 准备 PostgreSQL 数据库
+
+在本地或目标 PostgreSQL 实例中创建业务数据库（如需运行后端集成测试，一并创建测试数据库）：
+
+```sql
+CREATE DATABASE wechat_message;
+-- 可选：运行 tests/archive 集成测试时使用
+CREATE DATABASE wechat_message_test;
 ```
 
-后续使用虚拟环境中的命令：
+权限说明：
+
+- 首次迁移会自动执行 `CREATE EXTENSION IF NOT EXISTS pg_trgm`。
+- 创建/删除/轮换通道时，后端会在目标库中创建 `channel_<id>` Schema 并管理该通道的只读登录角色（`CREATE ROLE` / `ALTER ROLE` / `DROP ROLE` 及必要时终止旧会话）。因此 `.env` 中 `DATABASE_URL` 使用的数据库账号需要相应权限（如本机单机部署使用 `postgres`，或使用具备 `CREATEROLE` 且已预装 `pg_trgm` 的专用管理角色）。
+- **切勿**将 `DATABASE_URL` 的管理账号交给外部只读程序，外部读取请使用每通道自动生成的只读角色或只读 HTTP API。
+
+### 3. 配置环境变量（`.env`）
+
+在项目根目录复制 [`.env.example`](.env.example) 为 `.env`：
 
 ```powershell
-.\.venv\Scripts\wechat-cli.exe --help
+cd D:\path\to\wechat-cli
+copy .env.example .env
 ```
 
-也可以先激活环境：
+编辑 `.env`，至少替换所有含 `CHANGE_ME` 的模板占位符（后端启动校验会拒绝保留 `CHANGE_ME`、过短的 `ARCHIVE_SECRET_KEY` 或弱口令 `ARCHIVE_ADMIN_PASSWORD`）：
+
+- `DATABASE_URL`：必须使用 `postgresql+psycopg://` 前缀，例如 `postgresql+psycopg://postgres:<YOUR_PG_PASSWORD>@127.0.0.1:5432/wechat_message`
+- `ARCHIVE_SECRET_KEY`：至少 32 个字符且包含至少 8 种不同字符（可用 PowerShell 生成随机十六进制串：`-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })`）
+- `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD`：首次启动创建的管理员账号与密码（密码至少 8 位，不可使用 `password` / `admin` / `admin123` / `12345678`）
+
+#### `.env` 关键配置项一览
+
+| 变量 | 默认值 / 示例 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | `postgresql+psycopg://postgres:<PASS>@127.0.0.1:5432/wechat_message` | 必填，业务 PostgreSQL 连接串 |
+| `TEST_DATABASE_URL` | `postgresql+psycopg://postgres:<PASS>@127.0.0.1:5432/wechat_message_test` | 可选，供 `pytest tests/archive` 使用 |
+| `ARCHIVE_SECRET_KEY` | 至少 32 字符随机密钥 | 必填，用于会话签名与 SMTP/通道 DB 密码加密 |
+| `ARCHIVE_ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
+| `ARCHIVE_ADMIN_PASSWORD` | 至少 8 位强密码 | 必填，首次启动创建的管理员密码 |
+| `ARCHIVE_HOST` / `ARCHIVE_PORT` | `127.0.0.1` / `8787` | Web 与主端口 API 监听地址及端口（不可落在通道端口范围内） |
+| `ARCHIVE_CHANNEL_PORT_START` / `END` | `8801` / `8899` | 独立端口自动分配范围 |
+| `ARCHIVE_ENABLE_CHANNEL_PORTS` | `1` | 是否在 Web 启动时绑定各通道配置的独立端口（`0` 关闭） |
+| `ARCHIVE_CHANNEL_BIND_HOST` | `127.0.0.1` | 通道独立端口绑定地址，默认仅限服务器本机 |
+| `ARCHIVE_CHANNEL_PUBLIC_URL` | 留空（示例 `https://archive.example.test`） | 主端口对外访问基址（仅 `http(s)`，不可含凭据、查询参数或片段）；留空时面板使用当前浏览器 origin |
+| `ARCHIVE_CHANNEL_PUBLIC_HOST` | 留空 | 独立端口对外展示的主机名或 IP；留空时按绑定地址展示，通配监听（`0.0.0.0` / `::`）显示 `<服务器地址>` 占位符 |
+| `ARCHIVE_CHANNEL_PUBLIC_SCHEME` | `http` | 配置 `ARCHIVE_CHANNEL_PUBLIC_HOST` 时独立端口示例使用的协议（`http` 或 `https`）；直连监听器本身为 HTTP |
+| `ARCHIVE_COOKIE_SECURE` | `0` | 是否给管理员会话 Cookie 启用 `Secure` 标志；经 HTTPS 反代访问时建议设为 `1` |
+| `ARCHIVE_TIMEZONE` | `Asia/Shanghai` | 默认时区 |
+| `ARCHIVE_LOG_LEVEL` | `INFO` | 日志级别（日志默认输出到 `logs/`，可用 `ARCHIVE_LOG_DIR` 覆盖） |
+| `ARCHIVE_ALLOW_PARTIAL_SNAPSHOT` | `0` | 设置页尚未保存快照策略时的回退默认值；设置页保存后以数据库配置为准 |
+| `WECHAT_CLI_HOME` | `~/.wechat-cli` | `wechat-cli` 状态与密钥目录 |
+| `ARCHIVE_MEDIA_DIR` | Windows 默认 `%LOCALAPPDATA%\WeChatArchive\media` | 归档图片落盘目录；请勿指向临时快照目录或 `web/dist` |
+| `ARCHIVE_MAX_IMAGE_BYTES` | `52428800`（50 MiB） | 单张图片解码与落盘上限，允许范围 1 MiB–500 MiB |
+| `ARCHIVE_MAX_MESSAGES_PER_RUN` | 留空 | 开发/联调时限制单会话本轮扫描条数；**生产请留空** |
+| `ARCHIVE_SHARD_FILTER` | 留空 | 开发/联调时仅处理指定分片（如 `message_6.db`，支持逗号分隔）；**生产请留空** |
+
+### 4. 使用 CLI 初始化本机微信
+
+后台采集 Worker 与 Web 面板依赖 `wechat-cli init` 提取并保存的本机微信数据库配置与密钥。
+
+1. 先准备 Python 运行环境（可直接用 `.\start.ps1 -PrepareOnly` 创建 `.venv311`、安装依赖、构建前端并执行数据库迁移；或单独准备虚拟环境安装 `pip install -e .`）。
+2. 启动并登录 Windows PC 版微信。
+3. 以**管理员身份**打开 PowerShell，在项目目录执行初始化：
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-wechat-cli --help
+# 自动检测本机微信数据目录并提取密钥（单账号）
+.\.venv311\Scripts\wechat-cli.exe init
 ```
 
-### macOS/Linux
+若本机微信数据目录被重定向或未能自动识别，请显式传入新版微信的 `db_storage` 目录（切勿传入 `xwechat_files` 上级目录，也不要与旧版 `WeChat Files` 混用）：
+
+```powershell
+.\.venv311\Scripts\wechat-cli.exe init --db-dir "D:\Documents\xwechat_files\<wxid>\db_storage"
+```
+
+常见变体：
+
+```powershell
+# 密钥失效或更换账号后强制重新提取
+.\.venv311\Scripts\wechat-cli.exe init --force --db-dir "D:\Documents\xwechat_files\<wxid>\db_storage"
+
+# Windows 多账号模式：按账号分别保存配置与密钥到 ~/.wechat-cli/accounts/<wxid>/
+.\.venv311\Scripts\wechat-cli.exe init --all
+```
+
+初始化成功后，状态目录（默认 `C:\Users\<用户名>\.wechat-cli`，可通过 `.env` 中的 `WECHAT_CLI_HOME` 指定其他路径）会写入配置与数据库密钥索引。可用 `.\.venv311\Scripts\wechat-cli.exe sessions --limit 5` 验证本地可读。
+
+> 如在 macOS/Linux 上仅使用 CLI，执行 `python3 -m venv .venv && ./.venv/bin/python -m pip install -e .` 后运行 `sudo ./.venv/bin/wechat-cli init`；macOS 需先为终端授予“完全磁盘访问权限”。
+
+### 5. 启动、更新与停止服务
+
+#### 启动服务
+
+在项目根目录执行 [`start.ps1`](start.ps1)（或运行 [`start.bat`](start.bat)）：
+
+```powershell
+.\start.ps1
+```
+
+`start.ps1` 会按顺序执行：
+
+1. 若 `.venv311` 不存在，调用 `py -3.11 -m venv .venv311` 并安装 `.[server,test]`；
+2. 若 `web\node_modules` 不存在，执行 `npm.cmd --prefix web install --no-audit --no-fund`；
+3. 执行 `npm.cmd --prefix web run build` 构建 `web\dist`；
+4. 执行 `.\.venv311\Scripts\python.exe -m wechat_archive db upgrade`（运行 Alembic 迁移、刷新 [`sql/readonly_views.sql`](sql/readonly_views.sql)、初始化管理员/通知默认配置并发现本机已初始化微信账号）；
+5. 同时启动 Web/API 服务与后台采集 Worker。
+
+其他启动参数：
+
+```powershell
+# 仅准备环境、构建前端与升级数据库，不启动常驻服务
+.\start.ps1 -PrepareOnly
+
+# 仅运行 Web/API（不启动采集 Worker）
+.\.venv311\Scripts\python.exe -m wechat_archive --web-only
+
+# 仅运行采集 Worker（不启动 Web/API）
+.\.venv311\Scripts\python.exe -m wechat_archive --worker-only
+```
+
+服务就绪检查（无需认证）：
+
+- `GET http://127.0.0.1:8787/healthz`：检查数据库连通性。
+- `GET http://127.0.0.1:8787/readyz`：检查数据库迁移 Schema 是否就绪。
+
+#### 更新服务
+
+1. 停止当前正在运行的归档服务。
+2. 更新仓库代码（例如 `git pull`）。
+3. 注意：`start.ps1` 仅在 `.venv311` 或 `web\node_modules` **不存在**时自动安装依赖。如果本次更新修改了 [`pyproject.toml`](pyproject.toml) 或 [`web/package.json`](web/package.json)，请先手动刷新依赖：
+
+```powershell
+.\.venv311\Scripts\python.exe -m pip install -e ".[server,test]"
+npm.cmd --prefix web install --no-audit --no-fund
+```
+
+4. 重新执行 `.\start.ps1`，脚本会自动重新构建前端、执行 `db upgrade` 并拉起服务。
+
+#### 停止服务
+
+- 在前台运行 `.\start.ps1` 或 `start.bat` 的终端中按 `Ctrl+C` 即可优雅停止：主进程会自动关闭通道独立端口监听器，并通过停止信号通知 Worker 退出（最多等待 10 秒优雅结束，超时后依次升级终止），同时清理本次运行的临时解密快照目录。
+- 重启前如更改了通道独立端口，确认原端口已释放后再启动 Web 服务。
+
+### 6. 登录面板并创建首个归档通道
+
+1. 浏览器打开 `http://127.0.0.1:8787`，使用 `.env` 中设置的 `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD` 登录。
+2. 点击左侧「新建通道」（或进入「通道目录」→「新建通道」）。
+3. 填写通道名称，选择「所属微信账号」（若未出现账号，请先完成第 4 步 `wechat-cli init` 并重启服务）。
+4. 在右侧「会话白名单」卡片点击 **「同步联系人」**，从本机微信库拉取最新的私聊与群聊列表，勾选需要归档的会话。
+5. 配置「抓取排程」：设置采集频率（分钟）、通道时区、允许时段（留空表示全天）和运行星期；按需开启「启用定时采集」开关（未开启时仅支持手动「立即抓取」）。
+6. 配置「只读 API 接入方式」：默认勾选 **「在 Web 主端口共享只读 API（推荐）」**；仅在需要按端口隔离时再开启「启用独立监听端口（按需）」。
+7. 点击 **「创建通道并生成凭据」**。弹窗会**一次性**展示：
+   - 通道只读 API Token（`wac_...`，主端口共享与独立端口共用，请求头为 `X-Channel-Token`）；
+   - 通道专属 PostgreSQL 只读角色名与密码（只读 `channel_<id>` Schema）。
+   - 关闭凭据弹窗后不再回显明文，请立即妥善保存；剪贴板不可用时可直接选中文本手动复制。后续可在通道详情顶部 **「凭据」** 菜单分别轮换 API Token 或 PG 只读密码。
+8. 进入通道详情页，点击顶部 **「立即抓取」** 验证首次采集；随后可在通道详情的三个标签页中操作：
+   - **「归档阅读」**：按会话浏览聊天记录、查看图片与状态卡片、展开顶部「图片回填」工具栏。
+   - **「运行记录」**：查看历次抓取耗时、新增/跳过条数、状态与结构化运行日志。
+   - **「API 接入」**：查看主端口/独立端口实际状态与可复制的占位符调用示例。
+9. 在左侧 **「系统设置」** 中可配置「邮件告警」「快照策略」「API 令牌」「只读接入说明」与「外观与配色」。
+
+---
+
+## 收藏通道与范围导出
+
+- 在通道目录或工作台点击星标。收藏随管理员账号保存，总览与通道目录将已收藏通道排在最上面。
+- 在聊天页打开「筛选归档」，按关键词、发送者用户名、消息类型和时间筛选该会话的已归档消息。向上翻页时继续使用相同筛选条件。
+- 在通道工作台打开「范围导出」，选中白名单会话并填写筛选条件。预览匹配条数后，可下载 CSV、JSON 或离线 HTML。勾选「附带可用归档原图」后，ZIP 包含所选数据文件、可用原图及媒体清单。
+- 单次导出最多选 100 个会话、10,000 条消息。数据文件上限为 32 MiB，原图合计上限为 500 MiB。超过上限时缩小会话或时间范围后重试。
+
+## 图片抓取与历史回填
+
+### 本机图片发现与边界
+
+归档平台采用**两层纯本机查找**关联图片消息，严格按消息中的 32 位图片 MD5 验证，绝不张冠李戴：
+
+1. **第一层：标准附件目录查找（实时采集 & 历史回填）**
+   - 采集到图片消息（`base_type = 3`）时，根据消息 `content_json.md5`、会话 `username` 的 MD5（`talker_hash`）和消息月份 `YYYY-MM`，定位本机微信账号目录：
+     `<微信账号根目录>\msg\attach\<md5(conversation_username)>\YYYY-MM\Img\`
+   - 依次查找 `<md5>.dat`、`<md5>_h.dat`（原图/高清）和 `<md5>_t.dat`（缩略图）。
+   - 若原图存在且解码成功，归档为 `variant = 'original'`、`status = 'available'`；若原图不可用但缩略图可解码，会保存缩略图（`variant = 'thumbnail'`、`status = 'available'`）并将原图状态记为 `thumbnail_only`；若均未找到，则记为 `not_downloaded`。
+2. **第二层：本机 `temp` 目录回查（后台 Worker 持续扫描）**
+   - 只要存在属于通道白名单且原图尚未 `available` 的图片消息，后台 Worker 会在轮询周期（最小间隔 5 秒）中对 `<微信账号根目录>\temp\`（含 `RWTemp`、`InputTemp` 等子目录，跳过符号链接与 Windows 重解析点）执行有界增量扫描（每轮最多检查 256 个文件、最多读取 64 MiB，带路径游标与文件签名缓存）。
+   - 仅当候选文件为明文图片或 `.dat`、读取前后文件状态稳定、成功解码且**解码后内容的 MD5 与消息 `content_json.md5` 精确一致**时，才归档为 `original / available`。
+
+> **能力边界声明**
+> - **不会联网补图**：普通图片消息中的 CDN 字段未验证为可直接下载地址，系统**不会**向微信服务器联网下载图片，也不会模拟点击触发微信客户端下载。
+> - **不会自动破解图片密钥**：微信 4.x `V2` 动态加密图片依赖本机已配置的图片密钥或外部可选工具 `wxkey`；本系统不内置自动破解或绕过机制。
+> - **非图片媒体**：归档平台当前不会主动下载或转存语音、视频或文件原件，仅保存消息文本、结构化元数据和媒体元数据。
+
+### 解码格式、可选 `wxkey` 与 `ffmpeg`
+
+解码器（`wechat_archive/collector/media.py`）支持以下本机文件格式：
+
+- **明文图片**：JPEG、PNG、GIF、WebP、BMP。
+- **微信旧版 XOR `.dat`**：自动探测单字节 XOR 密钥还原图片。
+- **微信 4.x `V1` 固定加密（头部 `\x07\x08V1\x08\x07`）**：使用固定 AES 密钥与尾部 XOR 自动解密。
+- **微信 4.x `V2` 动态加密（头部 `\x07\x08V2\x08\x07`）**：采用 AES-ECB + 尾部 XOR，**需要图片密钥（image key）**。
+- **WXGF（HEVC 容器）**：若解密后内容以 `wxgf` 开头，会提取 HEVC 数据并调用 `PATH` 中的 `ffmpeg` 转换为 JPEG（超时 20 秒）。
+
+#### 可选图片密钥配置与 `wxkey`
+
+`wechat-cli init` 提取的是 SQLCipher **数据库密钥**，不包含微信 4.x `V2` 图片 AES 密钥。遇到 `V2` 加密图片时，解码器按以下顺序查找**已由运维预先提供**的图片密钥：
+
+1. 环境变量 `WECHAT_CLI_IMAGE_KEY`；
+2. 账号配置文件 `<WECHAT_CLI_HOME>/accounts/<wxid>/config.json`（或单账号 `<WECHAT_CLI_HOME>/config.json`）及 `~/.config/wxcli/config.json` 中的 `image_key` / `image_aes_key`（以及可选的整数 `image_xor_key`）；
+3. 若上述未配置且本机已自行安装外部 `wxkey` 可执行文件（通过环境变量 `WX_KEY_BIN` 指定路径或放入系统 `PATH`），才会尝试调用 `wxkey image-key --quiet --root <微信账号根目录>` 获取并内存缓存结果（成功缓存 1 小时，失败缓存 60 秒）。未安装或获取失败时记录 `needs_image_key`。
+
+#### 可选 `ffmpeg`
+
+当出现 `needs_ffmpeg` 状态时，将 `ffmpeg.exe` 安装并加入运行服务的系统 `PATH` 后，重新运行对应通道历史回填的「重试未就绪项」即可补齐 WXGF 原图。
+
+#### 安全与大小上限
+
+- 单张图片输入和解码输出不得超过 `ARCHIVE_MAX_IMAGE_BYTES`（默认 50 MiB，范围 1–500 MiB；CLI 使用 `WECHAT_CLI_MAX_IMAGE_BYTES`）。
+- 图片像素宽/高均不得超过 `30000` 且总像素不超过 `50,000,000`，超限记为 `too_large`。
+- 读取和落盘均拒绝符号链接、Windows 重解析点（junction）和路径穿越。
+
+### 图片状态与缩略图回退
+
+| 状态值（`status`） | Web 面板展示 | 含义与处理方式 | 是否可随回填重试 |
+|---|---|---|---|
+| `available` | 原图已归档 | 原图已落盘，气泡内展示并支持灯箱放大与 API 鉴权下载 | 否（已完成） |
+| `thumbnail_only` | 仅缩略图 | 原图暂不可用但缩略图已归档，气泡展示缩略图回退；在微信打开原图后待下次采集、`temp` 回查或重试回填补齐 | 是 |
+| `not_downloaded` | 本机未找到 | 标准附件目录未找到匹配 `.dat`（或消息无有效 MD5）；后台 Worker 会持续回查 `temp` 目录，也可在微信查看原图后重试 | 是 |
+| `needs_image_key` | 缺少图片密钥 | 微信 4.x `V2` 图片缺少可用图片密钥；配置 `WECHAT_CLI_IMAGE_KEY` / `config.json` 或安装 `wxkey` 后重试 | 是 |
+| `needs_ffmpeg` | 缺少 ffmpeg | 已解密出 WXGF 原图，但本机未找到 `ffmpeg`；安装 `ffmpeg` 加入 `PATH` 后重试 | 是 |
+| `decode_failed` | 图片解码失败 | 文件不可安全读取、加密块校验失败或转换超时，可稍后通过历史回填重试 | 是 |
+| `too_large` | 图片超过大小上限 | 文件体积超过 `ARCHIVE_MAX_IMAGE_BYTES` 或像素超限，已跳过落盘 | 否（需调大上限） |
+| `unsupported_format` | 不支持的格式 | 解密后非 JPEG/PNG/GIF/WebP/BMP，出于安全策略不对外提供 | 否 |
+
+### 按通道历史图片回填（暂停 / 继续 / 重试）
+
+用于为某个通道中**已经入库的历史图片消息**补查本机文件、或在补齐 `wxkey` / `ffmpeg` 后批量重跑：
+
+1. 进入目标通道的 **「通道详情」**，点击顶部工具栏 **「图片回填」** 展开回填控制条。
+2. 点击 **「开始回填」**（或已完成后的「重新回填」）处理尚未生成原图记录的历史图片；如需重新扫描 `thumbnail_only`、`not_downloaded`、`needs_image_key`、`needs_ffmpeg`、`decode_failed` 项，点击 **「重试未就绪项」**。
+3. 运行过程中可随时点击 **「暂停」**，进度与 `checkpoint_message_id` 检查点会持久化到 PostgreSQL；后续点击 **「继续回填」**（或服务重启租约到期后）即可从检查点续跑。
+4. 约束与保护：
+   - **全局串行**：同一时刻全实例最多运行一个 `pending` / `running` 回填任务；存在其他活跃回填任务时返回 `409 Conflict`。
+   - **白名单版本保护**：回填仅扫描当前通道白名单内已归档图片消息；若回填期间修改了通道白名单，任务会自动中止并提示重新启动。
+   - 完成后可点击 **「刷新会话图片」** 立即刷新当前阅读界面。
+
+### 磁盘目录与 PostgreSQL 的关系
+
+| 存储位置 | 存放内容 | 生命周期与注意事项 |
+|---|---|---|
+| `ARCHIVE_MEDIA_DIR`（Windows 默认 `%LOCALAPPDATA%\WeChatArchive\media`） | 实际解码后的图片文件，按内容 SHA-256 去重，路径形如 `<sha256前2位>/<sha256>.<ext>` | 长期归档文件。备份或迁移服务时**必须与 PostgreSQL 一起保留**；仅删磁盘文件会导致数据库引用仍在但 HTTP 下载返回 `404` |
+| PostgreSQL（`media_assets`、`message_media` 表及 `channel_<id>.v_message_media` 视图） | 图片去重元数据（`sha256`、`relative_path`、`mime_type`、`size_bytes`、`width`、`height`）与每条消息的状态/引用关系 | **不存储图片二进制内容**；只保存指向 `ARCHIVE_MEDIA_DIR` 的相对路径引用 |
+| `%LOCALAPPDATA%\WeChatArchive\snapshots`（非 Windows 为系统临时目录下用户私有目录） | 采集期间的微信数据库临时解密快照 | 仅运行期临时文件；Worker 复用未变更分片、退出时自动清理、下次启动清理已遗弃目录；**不要**将 `ARCHIVE_MEDIA_DIR` 指向此处或 `web/dist` |
+
+---
+
+## 只读接入与 API 调用
+
+在 Web 面板中查看和获取接入信息的位置如下：
+
+- **单通道 HTTP 与 PostgreSQL 接入**：进入对应通道的 **「通道详情 → API 接入」** 查看主端口共享/独立端口状态、Base URL、只读角色/Schema 及可直接复制的占位符示例；轮换通道 Token 或 PostgreSQL 密码请点击通道详情右上角工具栏的 **「凭据」** 菜单。
+- **管理级只读令牌（Bearer Token）**：进入左侧 **「系统设置 → API 令牌」** 创建或撤销令牌，并在 **「系统设置 → 只读接入说明」** 查看汇总只读片段。
+
+### 接口入口对比
+
+| 入口 | 路径前缀 | 认证方式 | `/sources` 返回格式 | 是否提供可下载媒体 URL | 适用场景 |
+|---|---|---|---|---|---|
+| **主端口通道 API**（推荐） | `/api/channel/v1` | `X-Channel-Token` | **JSON 数组** `[...]` | **是**（`/api/channel/v1/media/{id}`） | 默认启用，无需额外开端口，按通道白名单严格隔离 |
+| **独立端口通道 API** | `/v1`（独立端口如 `8801`） | `X-Channel-Token` | **JSON 对象** `{"sources": [...]}` | **是**（`/v1/media/{id}`） | 需防火墙按端口隔离时按需开启，变更端口需重启 Web |
+| **全局只读 Reader API** | `/api/v1/reader` | `Authorization: Bearer <API_TOKEN>` | `/sources?channel_id=<cid>` 返回 JSON 数组（另提供 `/channels`） | **否**（不返回媒体 URL，无媒体下载路由） | 跨通道汇总读取文本/结构化消息 |
+| **管理 API** | `/api/v1` | `wa_session` Cookie（写操作需叠加 `wa_csrf` + `X-CSRF-Token` + 同源 `Origin`） | `/channels/{id}/sources`（数组） | **是**（`/api/v1/channels/{id}/media/{id}`） | Web 面板与管理员自动化运维 |
+
+> **关于媒体 URL 的重要说明**
+> - 只有**支持的入口**（主端口 `/api/channel/v1/messages`、独立端口 `/v1/messages`、管理端 `/api/v1/channels/{id}/messages`）会在每条图片消息的 `media[]` 中返回实际可下载的 `url`（以及原图对应的 `thumbnail_url`）。`/api/v1/reader/messages` 不填充媒体下载 URL。
+> - 通道消息接口返回的 `media[].url` 是**以根目录 `/` 起始的绝对路径**（主端口如 `/api/channel/v1/media/42`，独立端口如 `/v1/media/42`）。客户端必须将其**按服务 origin（协议 + 主机 + 端口）解析**，不要直接拼在 `/api/channel/v1` 或 `/v1` 后面（否则会出现重复前缀），下载时需附带同一个 `X-Channel-Token`。
+> - 仅当图片在磁盘上存在且状态对应有效资产时 `media[].url` 才非 `null`；响应带 `ETag`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, max-age=3600`，支持通过 `If-None-Match` 命中 `304 Not Modified`。
+
+### 1. 主端口通道只读 API（`/api/channel/v1`，推荐）
+
+新建通道默认勾选「在 Web 主端口共享只读 API」，即建即用，无需重启 Web。若经反向代理公开，建议在 `.env` 配置 `ARCHIVE_CHANNEL_PUBLIC_URL`（例如 `https://archive.example.test`）；未配置时「通道详情 → API 接入」使用浏览器当前访问地址。
+
+端点一览（全部要求 `X-Channel-Token` 请求头，且通道已开启 `share_main_port`）：
+
+- `GET /api/channel/v1/health`：返回 `{"status": "ok", "channel_id": 1, "name": "..."}`
+- `GET /api/channel/v1/sources`：直接返回白名单会话数组 `[{"conversation_id": 1, "last_known_name": "..."}]`
+- `GET /api/channel/v1/messages?conversation_id=<id>&limit=50[&before_id=<id>&before_time=<iso8601>]`：`limit` 范围 `1..200`，使用 `(create_time, id)` 复合游标向前翻页，返回 `messages`、`has_more`、`next_before_id`、`next_before_time`
+- `GET /api/channel/v1/media/{media_id}`：鉴权下载白名单内消息的已归档图片（使用上一接口返回的 `media[].url`）
+
+#### PowerShell 示例（健康检查、会话、复合游标分页、授权媒体下载）
+
+```powershell
+# 服务 origin：本机默认 http://127.0.0.1:8787；反代场景替换为 ARCHIVE_CHANNEL_PUBLIC_URL
+$origin = "http://127.0.0.1:8787"
+$base = "$origin/api/channel/v1"
+$env:WECHAT_ARCHIVE_CHANNEL_TOKEN = "<YOUR_CHANNEL_TOKEN>"
+$headers = @{ "X-Channel-Token" = $env:WECHAT_ARCHIVE_CHANNEL_TOKEN }
+
+# 1. 健康检查
+Invoke-RestMethod "$base/health" -Headers $headers
+
+# 2. 获取白名单会话列表（主端口直接返回数组）
+$sources = Invoke-RestMethod "$base/sources" -Headers $headers
+if (-not $sources) { throw "此通道没有可读取的会话" }
+$conversationId = $sources[0].conversation_id
+
+# 3. 读取最新一页消息
+$page = Invoke-RestMethod "$base/messages?conversation_id=$conversationId&limit=50" -Headers $headers
+$page.messages
+
+# 4. 读取更早一页：同时提交 next_before_id 与 URL 编码后的 next_before_time（保留 +08:00 等时区偏移）
+if ($page.has_more) {
+    $cursorTime = [uri]::EscapeDataString($page.next_before_time)
+    $older = Invoke-RestMethod `
+        "$base/messages?conversation_id=$conversationId&limit=50&before_id=$($page.next_before_id)&before_time=$cursorTime" `
+        -Headers $headers
+}
+
+# 5. 授权媒体下载：取通道消息返回的 media[].url（如 /api/channel/v1/media/42），按服务 origin 解析
+$mediaItem = $page.messages | ForEach-Object { $_.media } | Where-Object { $_.url } | Select-Object -First 1
+if ($mediaItem) {
+    $mediaUri = [uri]::new([uri]$origin, $mediaItem.url)
+    Invoke-WebRequest $mediaUri -Headers $headers -OutFile ".\sample-media.bin"
+}
+```
+
+#### curl（Bash）示例
 
 ```bash
-python3 -m venv .venv
-./.venv/bin/python -m pip install -e .
+export WECHAT_ARCHIVE_CHANNEL_TOKEN="<YOUR_CHANNEL_TOKEN>"
+ORIGIN="https://archive.example.test"   # 本机调试可用 http://127.0.0.1:8787
+BASE="${ORIGIN}/api/channel/v1"
+
+# 1. 健康检查
+curl -sS -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" "$BASE/health"
+
+# 2. 获取白名单会话列表（主端口直接返回 JSON 数组）
+curl -sS -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" "$BASE/sources"
+
+# 3. 读取最新一页消息（将 <CONVERSATION_ID> 替换为上一步返回的 conversation_id）
+curl -sS -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" \
+  "$BASE/messages?conversation_id=<CONVERSATION_ID>&limit=50"
+
+# 4. 复合游标翻更早一页（--data-urlencode 自动编码 +08:00 等时区偏移）
+curl -sSG -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" "$BASE/messages" \
+  --data-urlencode "conversation_id=<CONVERSATION_ID>" \
+  --data-urlencode "limit=50" \
+  --data-urlencode "before_id=<NEXT_BEFORE_ID>" \
+  --data-urlencode "before_time=<NEXT_BEFORE_TIME>"
+
+# 5. 授权媒体下载（<MEDIA_URL_PATH> 取自消息响应中的 media[].url，例如 /api/channel/v1/media/42）
+# 注意：以服务 ORIGIN 解析绝对路径，而非拼接到 BASE 后
+curl -sS -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" \
+  "${ORIGIN}<MEDIA_URL_PATH>" -o sample-media.bin
 ```
 
-macOS/Linux 的进程内存读取可能需要管理员权限，使用时将命令替换为 `sudo .venv/bin/wechat-cli`。
+### 2. 独立端口通道只读 API（`/v1`，按需开启）
 
-### npm
+- 在通道编辑页显式开启「启用独立监听端口（按需）」后，可指定端口号或留空从 `ARCHIVE_CHANNEL_PORT_START`–`ARCHIVE_CHANNEL_PORT_END` 自动分配。若关闭主端口共享，服务端会自动保留或分配独立端口（编辑页要求至少保留一种接入方式）。
+- **生效时机**：独立端口在 **Web 启动时**绑定。新增、修改或移除独立端口后，面板会提示「需重启 Web 后绑定」（移除端口时会提示重启后释放原端口）；端口被占用时显示「端口冲突」；若 `.env` 中 `ARCHIVE_ENABLE_CHANNEL_PORTS=0`，状态显示「实例未开启独立端口监听」。
+- **绑定与可达性**：默认 `ARCHIVE_CHANNEL_BIND_HOST=127.0.0.1`（仅服务器本机）；跨机器访问时由管理员调整绑定地址或配置反向代理，并可按需设置 `ARCHIVE_CHANNEL_PUBLIC_HOST` / `ARCHIVE_CHANNEL_PUBLIC_SCHEME`。
+- **与主端口的关键差异**：
+  - 路径前缀为 `/v1`（`/v1/health`、`/v1/sources`、`/v1/messages`、`/v1/media/{media_id}`），同样使用 `X-Channel-Token`。
+  - **`GET /v1/sources` 返回对象 `{"sources": [...]}`**，而非顶层数组。
+  - `GET /v1/messages` 返回的 `media[].url` 形如 `/v1/media/{media_id}`，须按独立端口的服务 origin（如 `http://127.0.0.1:8801`）解析。
+
+#### PowerShell 示例（独立端口 `/v1`）
+
+```powershell
+$origin = "http://127.0.0.1:8801"
+$base = "$origin/v1"
+$env:WECHAT_ARCHIVE_CHANNEL_TOKEN = "<YOUR_CHANNEL_TOKEN>"
+$headers = @{ "X-Channel-Token" = $env:WECHAT_ARCHIVE_CHANNEL_TOKEN }
+
+# 1. 健康检查
+Invoke-RestMethod "$base/health" -Headers $headers
+
+# 2. 获取会话列表（注意：独立端口返回对象，会话数组位于 .sources 属性下）
+$response = Invoke-RestMethod "$base/sources" -Headers $headers
+if (-not $response.sources) { throw "此通道没有可读取的会话" }
+$conversationId = $response.sources[0].conversation_id
+
+# 3. 读取消息与复合游标翻页
+$page = Invoke-RestMethod "$base/messages?conversation_id=$conversationId&limit=50" -Headers $headers
+if ($page.has_more) {
+    $cursorTime = [uri]::EscapeDataString($page.next_before_time)
+    $older = Invoke-RestMethod `
+        "$base/messages?conversation_id=$conversationId&limit=50&before_id=$($page.next_before_id)&before_time=$cursorTime" `
+        -Headers $headers
+}
+
+# 4. 授权媒体下载：取消息响应的 media[].url（如 /v1/media/42），按独立端口 origin 解析
+$mediaItem = $page.messages | ForEach-Object { $_.media } | Where-Object { $_.url } | Select-Object -First 1
+if ($mediaItem) {
+    $mediaUri = [uri]::new([uri]$origin, $mediaItem.url)
+    Invoke-WebRequest $mediaUri -Headers $headers -OutFile ".\sample-media.bin"
+}
+```
+
+### 3. 管理级只读 API（`/api/v1/reader`，`Authorization: Bearer`）
+
+适用于需要跨多个通道汇总拉取文本/元数据消息的受控脚本。令牌（`wat_...`）在 Web 面板 **「系统设置 → API 令牌」** 创建（权限需包含 `read`，通过管理 API 创建时还可选限定单个 `channel_id`），可随时撤销。
+
+支持端点：
+
+- `GET /api/v1/reader/channels`：列出该令牌有权访问的通道（`id`、`name`、`enabled`、`api_port`）
+- `GET /api/v1/reader/sources?channel_id=<cid>`：返回指定通道白名单内的会话数组（`conversation_id`、`last_known_name`）
+- `GET /api/v1/reader/messages?channel_id=<cid>&conversation_id=<id>&limit=50[&before_id=<id>&before_time=<iso8601>]`：复合游标分页读取指定通道白名单内的消息
+
+> 注意：`/api/v1/reader/messages` **不会**填充图片媒体下载 `url`，该前缀下也**没有**媒体二进制下载端点。如需授权下载归档图片，请使用上述单通道 API（`X-Channel-Token`）。
 
 ```bash
-npm install -g @canghe_ai/wechat-cli
+export WECHAT_ARCHIVE_READER_TOKEN="<YOUR_READER_BEARER_TOKEN>"
+ORIGIN="http://127.0.0.1:8787"
+
+# 1. 列出授权通道
+curl -sS -H "Authorization: Bearer $WECHAT_ARCHIVE_READER_TOKEN" \
+  "$ORIGIN/api/v1/reader/channels"
+
+# 2. 获取指定通道的白名单会话列表
+curl -sS -H "Authorization: Bearer $WECHAT_ARCHIVE_READER_TOKEN" \
+  "$ORIGIN/api/v1/reader/sources?channel_id=<CHANNEL_ID>"
+
+# 3. 按通道与会话读取消息（支持 before_id + URL 编码后的 before_time 复合游标）
+curl -sSG -H "Authorization: Bearer $WECHAT_ARCHIVE_READER_TOKEN" \
+  "$ORIGIN/api/v1/reader/messages" \
+  --data-urlencode "channel_id=<CHANNEL_ID>" \
+  --data-urlencode "conversation_id=<CONVERSATION_ID>" \
+  --data-urlencode "limit=50"
 ```
 
-npm 安装需要对应平台的二进制包。如果提示找不到平台包，使用上面的 Python 源码安装方式，或使用本仓库构建的本地可执行文件。
+主端口、独立端口、Reader 与管理面板的消息接口都可以组合以下筛选参数：
 
-## 初始化
+| 参数 | 用法 |
+| --- | --- |
+| `q` | 正文按字面包含关键词 |
+| `sender_username` | 精确匹配发送者用户名 |
+| `base_type` | 消息类型码，如 `1` 文本、`3` 图片、`34` 语音 |
+| `start_time` / `end_time` | 带时区的 ISO 8601 时间。开始含边界，结束不含边界 |
 
-初始化前请确保微信已经启动并登录。初始化会查找数据库、从微信进程内存提取密钥，并写入 `~/.wechat-cli/`。
+翻页时请保留同一组筛选参数，并将响应的 `next_before_id` 和 `next_before_time` 分别传给 `before_id` 和 `before_time`。
 
-### Windows
+### 4. 管理 API（`/api/v1/*`，Cookie + CSRF）
 
-建议使用管理员 PowerShell：
+管理 API 供 Web 控制台及同源管理员脚本调用，安全机制如下：
 
-```powershell
-.\.venv\Scripts\wechat-cli.exe init
-```
-
-如果自动检测不到数据目录，显式传入新版微信的 `db_storage` 目录：
-
-```powershell
-.\.venv\Scripts\wechat-cli.exe init --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
-```
-
-新版微信通常使用 `xwechat_files\<wxid>\db_storage`，不要把旧版 `WeChat Files` 目录和它混用。初始化失败后重新提取密钥：
-
-```powershell
-.\.venv\Scripts\wechat-cli.exe init --force --db-dir "D:\System\Documents\xwechat_files\<wxid>\db_storage"
-```
-
-当前 Windows 内存扫描器已验证微信 `4.1.8.x` 系列。不同微信版本可能改变密钥在内存中的表示，遇到新版本无法提取时请使用已验证版本。
-
-### macOS/Linux
+- **登录**：`POST /api/v1/auth/login` 校验同源 `Origin` 请求头（必须与 `scheme://Host` 一致）与登录频率限制（单客户端 IP 每 5 分钟最多 5 次尝试）。成功后下发：
+  - `wa_session`：签名会话 Cookie（`HttpOnly`、`SameSite=Lax`，有效期 8 小时；`ARCHIVE_COOKIE_SECURE=1` 时启用 `Secure`）；
+  - `wa_csrf`：双提交 CSRF Cookie，并在响应 JSON 中同步返回 `csrf` 字段。
+- **只读请求（`GET`）**：携带 `wa_session` Cookie 即可（例如 `/api/v1/auth/me`、`/api/v1/dashboard`、`/api/v1/channels`、`/api/v1/channels/{id}/messages`、`/api/v1/channels/{id}/media/{media_id}`、`/api/v1/runs/{run_id}/logs`）。
+- **写操作（`POST` / `PUT` / `DELETE`）**：必须同时满足 **Cookie 中带 `wa_session` 与 `wa_csrf`** + **请求头 `X-CSRF-Token` 与 `wa_csrf` 一致** + **同源 `Origin` 请求头**（例如触发立即抓取 `/api/v1/channels/{id}/run`、启停图片回填 `/api/v1/channels/{id}/media-backfill/start|pause|resume`、轮换凭据、修改配置或退出登录 `/api/v1/auth/logout`）。
 
 ```bash
-sudo .venv/bin/wechat-cli init
+ORIGIN="http://127.0.0.1:8787"
+
+# 1. 登录并保存 Cookie，同时从响应记录 csrf 字段
+curl -sS -c cookies.txt \
+  -H "Content-Type: application/json" \
+  -H "Origin: $ORIGIN" \
+  -d '{"username":"<ADMIN_USERNAME>","password":"<ADMIN_PASSWORD>"}' \
+  "$ORIGIN/api/v1/auth/login"
+
+# 2. 只读管理接口（携带会话 Cookie）
+curl -sS -b cookies.txt "$ORIGIN/api/v1/channels"
+
+# 3. 写操作示例：触发通道立即抓取（需同时带 Cookie、X-CSRF-Token 与同源 Origin）
+curl -sS -X POST -b cookies.txt \
+  -H "Origin: $ORIGIN" \
+  -H "X-CSRF-Token: <CSRF_TOKEN_FROM_LOGIN>" \
+  "$ORIGIN/api/v1/channels/<CHANNEL_ID>/run"
 ```
 
-macOS 还需要给运行命令的终端授予“完全磁盘访问权限”。
+### 5. PostgreSQL 只读视图接入
 
-### 多账号（Windows）
+#### 单通道隔离角色与视图（自动创建）
+
+创建通道时，系统会自动创建：
+
+- **专属 Schema**：`channel_<id>`
+- **最小权限只读角色**：命名规则为 `wa_<当前数据库名SHA256前20位>_channel_<id>`（`NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`，已撤销 `public` Schema 全部权限，仅授予 `USAGE ON SCHEMA channel_<id>` 与以下三张视图的 `SELECT` 权限）。
+  - 提示：新建通道的只读登录角色按数据库名隔离；旧版通道在执行「轮换 PG 只读密码」时会分配新的带库哈希前缀的角色名并回收旧角色在当前库的权限，调用方需同步更新角色名与密码，视图仍位于 `channel_<id>`。
+
+三张只读视图的实际字段（均只包含该通道当前白名单内的会话/消息，绝不暴露 `message_raw`、媒体密钥、SMTP 密码或 API Token）：
+
+| 视图 | 字段列表 |
+|---|---|
+| `channel_<id>.v_sources` | `channel_id`, `conversation_id`, `username`, `display_name`, `kind`, `is_group`, `last_known_name`, `added_at` |
+| `channel_<id>.v_messages` | `channel_id`, `conversation_id`, `username`, `conversation_display_name`, `message_id`, `server_id`, `create_time`, `sender_username`, `sender_display_name`, `is_self`, `msg_type`, `content_text`, `content_json`, `source_db` |
+| `channel_<id>.v_message_media` | `channel_id`, `conversation_id`, `message_id`, `media_id`, `variant`, `status`, `error_summary`, `recovery_hint`, `mime_type`, `size_bytes`, `width`, `height`, `sha256`, `relative_path` |
+
+#### SQL 只读查询示例
+
+先在环境变量中配置只读连接串（勿在脚本或面板硬编码密码）：
 
 ```powershell
-.\.venv\Scripts\wechat-cli.exe init --all
+$env:ARCHIVE_READONLY_DATABASE_URL = "postgresql://<CHANNEL_DB_ROLE>:<CHANNEL_DB_PASSWORD>@127.0.0.1:5432/wechat_message"
 ```
 
-该模式为每个账号分别保存配置和密钥，之后可使用 `export-all-accounts` 批量导出。
+```sql
+-- 1. 查看该通道当前白名单会话
+SELECT conversation_id, display_name, username, kind, is_group, added_at
+FROM channel_<id>.v_sources
+ORDER BY display_name;
 
-## 基本用法
+-- 2. 按时间倒序读取最近 50 条消息
+SELECT message_id, create_time, conversation_display_name, sender_display_name, is_self, msg_type, content_text
+FROM channel_<id>.v_messages
+ORDER BY create_time DESC, message_id DESC
+LIMIT 50;
 
-所有命令默认输出 JSON，适合脚本或 AI 工具读取。需要人类可读文本时加 `--format text`。
+-- 3. 查询图片消息的媒体状态与本地文件引用（关联消息与媒体视图）
+SELECT
+    m.message_id,
+    m.create_time,
+    m.conversation_display_name,
+    mm.media_id,
+    mm.variant,
+    mm.status,
+    mm.mime_type,
+    mm.size_bytes,
+    mm.width,
+    mm.height,
+    mm.sha256,
+    mm.relative_path,
+    mm.error_summary,
+    mm.recovery_hint
+FROM channel_<id>.v_messages m
+JOIN channel_<id>.v_message_media mm ON mm.message_id = m.message_id
+ORDER BY m.create_time DESC, mm.media_id DESC
+LIMIT 50;
 
-`history --media` 会按消息内的图片 MD5 定位本机 `.dat`，尝试解码微信旧 XOR 或新版 AES/XOR/WXGF 图片，并在 JSON `message_records[].media` 返回状态和可直接打开的解码文件路径。微信 4.x 动态图片需要 wxkey image-key 配置，WXGF 原图转换需要 ffmpeg。未下载到本机的图片会返回 `not_downloaded`，不会用同目录的其他图片冒充。
+-- 4. 仅筛选已落盘且存在实际本地文件引用的原图/缩略图记录
+SELECT message_id, media_id, variant, mime_type, size_bytes, sha256, relative_path
+FROM channel_<id>.v_message_media
+WHERE status = 'available' AND relative_path IS NOT NULL
+ORDER BY message_id DESC
+LIMIT 50;
+```
+
+> **重要：区分 SQL 中的本地引用与实际图片文件**
+> - `channel_<id>.v_message_media` 通过 `LEFT JOIN media_assets` 生成，**PostgreSQL 中不保存图片二进制内容**。
+> - 当 `status <> 'available'`（例如 `not_downloaded`、`thumbnail_only`、`needs_image_key`、`needs_ffmpeg`、`decode_failed`、`too_large`）时，仅存在状态诊断记录，`mime_type` / `size_bytes` / `sha256` / `relative_path` 均为 `NULL`，磁盘上没有对应的原图文件。
+> - 当 `status = 'available'` 且 `relative_path IS NOT NULL` 时，`relative_path`（如 `ab/abcdef....jpeg`）只是相对于归档服务器 **`ARCHIVE_MEDIA_DIR` 根目录的本地路径引用**：
+>   - **同机本机脚本**在具备 `ARCHIVE_MEDIA_DIR` 文件读权限时，可将 `ARCHIVE_MEDIA_DIR` 与 `relative_path` 拼接读取实际文件；
+>   - **远程数据库客户端**无法通过 SQL 读取图片字节，须结合通道 HTTP API（使用 `X-Channel-Token` 请求消息接口返回的 `media[].url`，或按通道接入入口请求 `/api/channel/v1/media/<media_id>` / `/v1/media/<media_id>`）下载实际文件。
+
+#### 可选：实例级只读角色与公共视图
+
+`wechat-archive db upgrade` 会自动在 `public` Schema 刷新 [`sql/readonly_views.sql`](sql/readonly_views.sql)（包含 `v_channels`、`v_channel_sources`、`v_conversations`、`v_messages`）。如需创建跨通道实例级只读角色 `wechat_archive_reader`，请先将 [`sql/readonly_role.sql`](sql/readonly_role.sql) 中的 `CHANGE_ME` 替换为强密码，再执行：
 
 ```powershell
-# 查看最近会话
-.\.venv\Scripts\wechat-cli.exe sessions --limit 10
-
-# 查看聊天记录
-.\.venv\Scripts\wechat-cli.exe history "张三" --limit 20
-.\.venv\Scripts\wechat-cli.exe history "项目群" --start-time 2026-04-01 --end-time 2026-04-30
-
-# 搜索消息
-.\.venv\Scripts\wechat-cli.exe search "截止日期" --limit 20
-.\.venv\Scripts\wechat-cli.exe search "报告" --chat "项目群" --type file
-
-# 输出文本格式
-.\.venv\Scripts\wechat-cli.exe history "张三" --limit 20 --format text
+psql "$env:DATABASE_URL" -f sql/readonly_views.sql
+psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 ```
 
-时间参数支持以下格式：`YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`。
+---
 
-## 命令参考
+## 命令行工具
 
-运行任意命令的 `--help` 可以查看完整参数：
+仓库同时提供独立的 `wechat-cli` 命令行工具，所有查询命令默认输出 JSON（适合脚本与 AI 工具读取），加 `--format text` 输出人类可读文本。
+
+- 全局参数：`--version`、`--config PATH`（也可用环境变量 `WECHAT_CLI_CONFIG` 指定 `config.json`）。
+- 时间参数格式：`YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`。
+- 如仅使用 CLI（不部署 Web 平台），可在项目目录使用 `py -m venv .venv && .\.venv\Scripts\python.exe -m pip install -e .` 安装，之后通过 `.\.venv\Scripts\wechat-cli.exe` 运行；如果已通过 `start.ps1` 部署，直接运行 `.\.venv311\Scripts\wechat-cli.exe` 即可。
+
+### 常用示例
 
 ```powershell
-.\.venv\Scripts\wechat-cli.exe COMMAND --help
+# 查看最近 10 个会话
+.\.venv311\Scripts\wechat-cli.exe sessions --limit 10
+
+# 查看聊天记录（默认 JSON，含 message_records）
+.\.venv311\Scripts\wechat-cli.exe history "张三" --limit 20
+.\.venv311\Scripts\wechat-cli.exe history "项目群" --start-time "2026-04-01" --end-time "2026-04-30" --format text
+
+# 查询聊天记录并解码本机图片附件
+.\.venv311\Scripts\wechat-cli.exe history "张三" --limit 20 --media
+
+# 搜索消息（--chat 可重复指定）
+.\.venv311\Scripts\wechat-cli.exe search "截止日期" --limit 20
+.\.venv311\Scripts\wechat-cli.exe search "报告" --chat "项目群" --type file
 ```
 
-### 会话和消息
+### `history --media` 说明
 
-```powershell
-# 最近会话；默认 20 条
-wechat-cli sessions --limit 20 [--format json|text]
+运行 `wechat-cli history <聊天名> --media` 时：
 
-# 聊天记录
-wechat-cli history CHAT [--limit N] [--offset N]
-                    [--start-time TIME] [--end-time TIME]
-                    [--type text|image|voice|video|sticker|location|link|file|call|system]
-                    [--media] [--format json|text]
+- 图片消息会严格按消息 XML 中的图片 MD5 定位 `<微信账号根目录>\msg\attach\<md5(username)>\YYYY-MM\Img\` 下的 `.dat` / `_h.dat` / `_t.dat`，复用同一套本地解码器尝试解密（旧版 XOR、微信 4.x AES/XOR、WXGF），并将解码后的图片写入状态目录下的 `decoded_images/`。
+- JSON 输出在 `message_records[].media` 中返回 `status`、`path`（解码后可直接打开的本机文件路径）、`mime_type`、`size_bytes`、`width`、`height` 或失败时的 `error` / `recovery_hint`；文本输出（`--format text`）也会附带图片路径或状态提示。
+- 本机不存在匹配图片文件时返回 `not_downloaded`，不会用同目录其他图片冒充；微信 4.x `V2` 动态加密图片同样依赖已配置的 `WECHAT_CLI_IMAGE_KEY` / `~/.config/wxcli/config.json` 或可选外部 `wxkey`，WXGF 转换依赖 `ffmpeg`，单图大小上限可通过环境变量 `WECHAT_CLI_MAX_IMAGE_BYTES` 调整（默认 50 MiB）。
+- 注意：CLI `history --media` 直接查标准附件目录，不运行归档 Worker 的后台 `temp` 目录扫描。
 
-# 全局或指定聊天搜索；--chat 可重复使用
-wechat-cli search KEYWORD [--chat CHAT]
-                   [--start-time TIME] [--end-time TIME]
-                   [--limit N] [--offset N]
-                   [--type text|image|voice|video|sticker|location|link|file|call|system]
-                   [--format json|text]
+### 完整命令参考（与 `--help` 核对）
 
-# 未读会话
-wechat-cli unread [--limit N] [--format json|text]
+运行 `wechat-cli <COMMAND> --help` 可随时查看完整说明：
 
-# 自上次调用以来的新会话消息
-wechat-cli new-messages [--format json|text]
-```
+| 命令 | 参数与用途 |
+|---|---|
+| `init` | `[--db-dir PATH] [--force] [--all]` — 初始化单账号或多账号，提取数据库密钥并写入 `~/.wechat-cli/` |
+| `sessions` | `[--limit N] [--format json\|text]` — 获取最近会话列表（默认 20 条） |
+| `history CHAT_NAME` | `[--limit N] [--offset N] [--start-time T] [--end-time T] [--type text\|image\|voice\|video\|sticker\|location\|link\|file\|call\|system] [--media] [--format json\|text]` — 查询指定聊天消息记录（默认 50 条） |
+| `search KEYWORD` | `[--chat CHAT]... [--start-time T] [--end-time T] [--limit N] [--offset N] [--type ...] [--format json\|text]` — 全局或限定聊天搜索（`--limit` 最大 500） |
+| `contacts` | `[--query KEYWORD] [--detail NAME_OR_WXID] [--limit N] [--format json\|text]` — 搜索联系人或查看详情（匹配昵称、备注、wxid） |
+| `members GROUP_NAME` | `[--format json\|text]` — 查看群聊成员列表（支持群名或 `@chatroom` ID） |
+| `unread` | `[--limit N] [--format json\|text]` — 查看未读会话 |
+| `new-messages` | `[--format json\|text]` — 获取自上次调用以来的增量新消息（状态保存在 `~/.wechat-cli/last_check.json`，删除即可重置） |
+| `favorites` | `[--limit N] [--type text\|image\|article\|card\|video] [--query KEYWORD] [--format json\|text]` — 查看微信收藏 |
+| `stats CHAT_NAME` | `[--start-time T] [--end-time T] [--format json\|text]` — 统计指定聊天数据 |
+| `export CHAT_NAME` | `[--format markdown\|txt] [--output FILE] [--start-time T] [--end-time T] [--limit N]` — 导出单个聊天为 Markdown 或纯文本（默认输出到 stdout） |
+| `export-html CHAT_NAME` | `[--output DIR] [--start-time T] [--end-time T] [--limit N]` — 导出单个聊天为纯文字 HTML 页面与 Markdown（默认输出到当前目录下 `wechat-chats/`） |
+| `export-all-html` | `[--output DIR] [--limit N] [--max-chats N]` — 批量导出最近会话为 HTML/Markdown（默认输出到 `~/wechat-chats-backup/`） |
+| `export-all-accounts` | `[--output DIR] [--limit N] [--max-chats N] [--start-time YYYY-MM-DD] [--end-time YYYY-MM-DD] [--only-active] [--active-since YYYY-MM-DD] [--daily] [--index-file FILE] [--skip-existing] [--debug]` — 批量导出已通过 `init --all` 初始化的所有账号（`--active-since` 筛选当日活跃聊天但导出全部历史；`--daily` 等同昨天；`--skip-existing` 跳过已存在文件） |
 
-`new-messages` 会把检查时间保存在 `~/.wechat-cli/last_check.json`。删除该文件可以重置增量状态。
+### CLI 本地状态目录
 
-### 联系人和群聊
+默认位于 `~/.wechat-cli`（Windows 通常为 `C:\Users\<用户名>\.wechat-cli`）：
 
-```powershell
-# 搜索联系人
-wechat-cli contacts [--query KEYWORD] [--limit N] [--format json|text]
-
-# 查看联系人详情
-wechat-cli contacts --detail NAME_OR_WXID [--format json|text]
-
-# 查看群成员
-wechat-cli members GROUP_NAME [--format json|text]
-```
-
-联系人查询会匹配昵称、备注和微信 ID。群聊可以使用群名称或 `@chatroom` ID。
-
-### 收藏和统计
-
-```powershell
-# 查看收藏
-wechat-cli favorites [--limit N]
-                     [--type text|image|article|card|video]
-                     [--query KEYWORD] [--format json|text]
-
-# 统计指定聊天
-wechat-cli stats CHAT [--start-time TIME] [--end-time TIME]
-                       [--format json|text]
-```
-
-### 导出
-
-```powershell
-# 导出为 Markdown 或纯文本
-wechat-cli export CHAT [--format markdown|txt] [--output FILE]
-                        [--start-time TIME] [--end-time TIME]
-                        [--limit N]
-
-# 导出单个聊天为 HTML，同时生成 Markdown
-wechat-cli export-html CHAT [--output DIRECTORY]
-                            [--start-time TIME] [--end-time TIME]
-                            [--limit N]
-
-# 导出最近会话中的多个聊天
-wechat-cli export-all-html [--output DIRECTORY]
-                            [--limit N] [--max-chats N]
-
-# 导出所有已初始化账号的聊天（Windows 多账号模式）
-wechat-cli export-all-accounts [--output DIRECTORY]
-                                [--limit N] [--max-chats N]
-                                [--start-time YYYY-MM-DD]
-                                [--end-time YYYY-MM-DD]
-                                [--only-active]
-                                [--active-since YYYY-MM-DD]
-                                [--daily]
-                                [--index-file FILE]
-                                [--skip-existing]
-                                [--debug]
-```
-
-`--active-since` 用于筛选指定日期有消息的聊天，但导出这些聊天的全部历史。`--daily` 自动使用昨天作为日期。`--skip-existing` 在 HTML 和 Markdown 文件都存在时跳过该聊天。
-
-## 配置和文件
-
-默认状态目录是 `~/.wechat-cli`（Windows 中通常为 `C:\Users\<用户名>\.wechat-cli`）：
-
-- `config.json`：数据库目录和运行配置
-- `all_keys.json`：数据库密钥索引
-- `decrypted/`：解密数据库缓存
-- `decoded_images/`：媒体解码输出目录
+- `config.json`：单账号配置（或 `init --all` 后的默认账号指向）
+- `all_keys.json`：单账号数据库密钥索引
+- `accounts/<wxid>/` 与 `accounts.json`：`init --all` 多账号模式下的各账号 `config.json`、`keys.json`、`decrypted/`、`decoded_images/`
+- `decrypted/`：CLI 解密数据库缓存
+- `decoded_images/`：`history --media` 解码图片输出目录
 - `last_check.json`：`new-messages` 的增量检查状态
 
-可以使用全局参数 `--config PATH` 或环境变量 `WECHAT_CLI_CONFIG` 指定配置文件：
+---
+
+## 数据边界与安全建议
+
+### 数据与运行策略
+
+- **原始数据隔离**：原始 XML 与微信源媒体凭据仅存入 `message_raw` 基表，只读视图、通道 API 与 Reader API 均不暴露。
+- **复制快照与 WAL 校验**：
+  - 采集时对正在运行的微信数据库制作临时拷贝快照，默认标记为 `partial`。可在 **「系统设置 → 快照策略」** 切换「接受部分拷贝快照」（数据库未保存过该开关时回退使用 `.env` 中的 `ARCHIVE_ALLOW_PARTIAL_SNAPSHOT`）。
+  - 接受复制快照**不会**忽略 WAL 校验失败、分片文件缺失或密钥缺失等完整性错误。一旦发生 WAL 覆盖范围无法验证，日志会列出受影响分片并冻结对应游标，待分片恢复后再继续增量同步。
+- **并发模型**：当前为单 Worker 串行采集；数据库表结构支持多账号，面板按已发现的本机账号展示与选择。
+
+### 安全建议
+
+- **严禁泄露凭据**：不要将 `.env`、`~/.wechat-cli/all_keys.json`、`~/.wechat-cli/accounts/*/keys.json` 或数据库备份提交到 Git 或上传至公共位置。
+- **默认回环监听**：Web 面板（`ARCHIVE_HOST=127.0.0.1`）与通道独立端口（`ARCHIVE_CHANNEL_BIND_HOST=127.0.0.1`）默认仅监听本机。如需局域网或远程访问，请通过反向代理启用 HTTPS（并设置 `ARCHIVE_COOKIE_SECURE=1` 与 `ARCHIVE_CHANNEL_PUBLIC_URL`），或结合防火墙限制来源网段。
+- **最小权限原则**：外部只读消费一律使用每通道自动生成的只读角色（`wa_<hash>_channel_<id>`）或 `X-Channel-Token` / `Bearer` 只读令牌，勿向外部程序提供 `postgres` 超级用户。
+- **告警脱敏**：SMTP 失败告警邮件仅包含通道名、运行编号、状态、统计计数与错误摘要，不包含任何聊天正文。
+
+---
+
+## 测试与开发联调
+
+### 自动化测试
 
 ```powershell
-wechat-cli --config "D:\path\to\config.json" sessions
+# 1. 后端纯单元测试（无需 PostgreSQL）
+.\.venv311\Scripts\python.exe -m pytest tests/unit -q
+
+# 2. CLI 相关单元测试
+.\.venv311\Scripts\python.exe -m unittest discover -s tests -v
+
+# 3. 归档后端与 API 集成测试（需在 .env 配置可用的 TEST_DATABASE_URL）
+.\.venv311\Scripts\python.exe -m pytest tests/archive -q
+
+# 4. 前端单元测试、类型检查与生产构建
+npm.cmd --prefix web test
+npm.cmd --prefix web run typecheck
+npm.cmd --prefix web run build
 ```
+
+### 真实数据小范围联调
+
+开发调试本机真实微信数据时，可临时限制单个小分片与抓取条数，避免一次扫全库（**生产环境请务必清空这些变量**）：
+
+```powershell
+$env:ARCHIVE_SHARD_FILTER = "message_6.db"
+$env:ARCHIVE_MAX_MESSAGES_PER_RUN = "5"
+$env:ARCHIVE_ALLOW_PARTIAL_SNAPSHOT = "1"
+.\.venv311\Scripts\python.exe -m wechat_archive --worker-only
+```
+
+### 目录结构
+
+```text
+wechat_cli/                本地命令行工具（密钥提取、数据库解密、查询、HTML/MD 导出）
+wechat_archive/            归档后端（FastAPI、PostgreSQL 模型、采集器、调度 Worker）
+  api/                     管理 API、主端口通道 API、独立端口监听器、Reader API、接入拓扑
+  archive/                 入库去重、游标管理、元数据同步、图片索引与内容寻址落盘
+  collector/               临时快照、WAL 校验、消息解析、图片解码（XOR / 4.x / WXGF）
+  db/                      SQLAlchemy 模型与会话管理
+  services/                初始化引导、账号发现、通道 PostgreSQL 角色/视图、SMTP 通知、快照策略
+  worker/                  任务租约、排程、采集执行、历史图片回填、temp 目录扫描
+web/                       Web 管理面板（Vue 3 + TypeScript + Pinia + TailwindCSS + Vite）
+migrations/                Alembic 数据库迁移脚本
+sql/                       实例级只读视图（readonly_views.sql）与只读角色（readonly_role.sql）
+tests/                     单元测试（tests/unit）、CLI 测试与归档集成测试（tests/archive）
+start.ps1 / start.bat      Windows 一键准备与启动脚本
+.env.example               环境变量模板
+```
+
+---
 
 ## 故障排查
 
 ### 找不到微信数据目录
 
-确认传入的是包含 `db_storage` 的目录，例如：
+- 确认传入的是新版微信包含 `db_storage` 的完整路径，例如：`D:\Documents\xwechat_files\<wxid>\db_storage`。
+- 不要传入 `xwechat_files` 上级目录，也不要将旧版 `WeChat Files` 目录混用于微信 4.x。
 
-```text
-D:\System\Documents\xwechat_files\wxid_xxx\db_storage
-```
+### `wechat-cli init` 找不到密钥或扫描失败
 
-不要传入 `xwechat_files` 的上一级目录，也不要把旧版 `WeChat Files` 和新版目录混用。
+1. 确认 PC 版微信已启动并登录，进程名为 `Weixin.exe`。
+2. 在 Windows 上使用**管理员 PowerShell** 运行，并确认安全软件未拦截进程内存读取。
+3. 确认微信版本与当前扫描器兼容（Windows 当前优先使用已验证的 `4.1.8.x`）。
+4. 显式指定正确的 `db_storage` 路径并强制重试：`.\.venv311\Scripts\wechat-cli.exe init --force --db-dir "D:\Documents\xwechat_files\<wxid>\db_storage"`。
 
-### 找不到密钥
+### `pip install -e .` 或数据库迁移报错
 
-1. 确认微信已经启动并登录。
-2. Windows 使用管理员 PowerShell 运行。
-3. 确认微信版本与扫描器兼容；Windows 当前优先使用 `4.1.8.x`。
-4. 使用正确的 `xwechat_files\<wxid>\db_storage` 路径。
-5. 使用 `init --force` 重新提取。
+- **缺少 Visual C++ 编译工具**：在 Windows 上安装 Visual Studio Build Tools（勾选 “C++ build tools”）后重试。
+- **PostgreSQL 迁移或创建通道报权限不足**：确认 `DATABASE_URL` 指向的库已创建，且账号具备创建 `pg_trgm` 扩展、创建 Schema 及创建/修改只读角色的权限。
+- **上游 npm 包提示 `MODULE_NOT_FOUND` 或缺少平台二进制**：这是 npm 平台二进制缺失，并非密钥扫描错误；Windows 请直接使用本仓库源码环境安装运行。
 
-### npm 报 `MODULE_NOT_FOUND` 或缺少平台包
+### 独立端口无法访问或显示异常状态
 
-这是 npm 平台二进制没有安装，不是 Python 密钥扫描错误。Windows 可直接使用源码安装：
+- **「需重启 Web 后绑定」**：独立端口仅在 Web 启动时绑定；新增、修改或移除端口后需重启服务并刷新通道详情确认。
+- **「端口冲突」**：目标端口被其他进程占用，释放端口或更换端口号后重启 Web。
+- **「仅限服务器本机监听」**：`ARCHIVE_CHANNEL_BIND_HOST` 默认 `127.0.0.1`；跨设备访问请调整绑定地址或经反向代理转发。
+- **「实例未开启独立端口监听」**：检查 `.env` 中 `ARCHIVE_ENABLE_CHANNEL_PORTS` 是否被设为 `0`。
+- **请求 `/sources` 解析字段失败**：主端口 `/api/channel/v1/sources` 返回 JSON 数组 `[...]`，独立端口 `/v1/sources` 返回对象 `{"sources": [...]}`。
 
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\wechat-cli.exe init
-```
+### 运行状态为「部分成功」或增量游标停滞
 
-## 许可证
+- 拷贝运行中的微信数据库默认标记为 `partial`；如日志仅提示复制快照一致性范围有限且无其他错误，可在 **「系统设置 → 快照策略」** 开启「接受部分拷贝快照」。
+- 若日志提示 **WAL 校验失败**、**分片文件缺失** 或 **缺少分片密钥**，系统会主动保留原游标以防止漏消息；请检查微信是否新增了分片（重新执行 `wechat-cli init --force` 刷新密钥）或待 WAL 刷盘后重试。
 
-Apache-2.0
+### 图片无法显示或 HTTP 下载返回 `404`
+
+- 面板显示 **「本机未找到」/「仅缩略图」**：本机磁盘尚未生成原图缓存；在微信客户端点开原图后，等待 Worker 后台 `temp` 回查或手动触发「图片回填」的「重试未就绪项」。
+- 面板显示 **「缺少图片密钥」**：微信 4.x `V2` 图片需运维配置 `WECHAT_CLI_IMAGE_KEY` / `config.json` 或安装外部 `wxkey` 后重试回填。
+- 面板显示 **「缺少 ffmpeg」**：将 `ffmpeg` 加入系统 `PATH` 后重试回填。
+- HTTP 下载图片返回 `404`：确认请求使用的是通道消息接口返回的 `media[].url` 并按服务 origin 解析、携带了正确的 `X-Channel-Token`、对应会话仍在通道白名单内，且 `ARCHIVE_MEDIA_DIR` 下的实际图片文件未被删除或改动。
+
+---
+
+## 许可证与上游归属
+
+- **许可证**：本项目遵循 [Apache-2.0](LICENSE) 许可证。
+- **上游归属与致谢**：
+  - 本仓库在开源工具 `wechat-cli`（上游仓库：[freestylefly/wechat-cli](https://github.com/freestylefly/wechat-cli)，npm 包 `@canghe_ai/wechat-cli`）基础上扩展，增加了 PostgreSQL 聊天归档服务器、定时调度 Worker、图片归档与回填、分级只读 API 及 Web 管理面板。
+  - `wechat-cli` 的核心微信数据库解密与数据解析能力源自上游项目 [ylytdeng/wechat-decrypt](https://github.com/ylytdeng/wechat-decrypt)。

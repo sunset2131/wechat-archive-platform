@@ -110,8 +110,13 @@ class ChannelOut(BaseModel):
     share_main_port: bool = False
     whitelist_version: int
     source_count: int = 0
+    is_favorite: bool = False
     api_access: ChannelApiAccess | None = None
     db_access: ChannelDbAccess | None = None
+
+
+class ChannelFavoriteOut(BaseModel):
+    is_favorite: bool
 
 
 class ChannelCreated(ChannelOut):

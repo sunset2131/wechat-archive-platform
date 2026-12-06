@@ -2,6 +2,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarClock,
   Check,
@@ -11,6 +12,7 @@ import {
   Search,
   Server,
   Users,
+  X,
 } from "lucide-vue-next";
 import { api } from "../api";
 import type { Account, Channel, Conversation } from "../types";
@@ -18,6 +20,7 @@ import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
 import CredentialVaultModal from "../components/CredentialVaultModal.vue";
+import MdSwitch from "../components/ui/MdSwitch.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -34,6 +37,7 @@ const query = ref("");
 const kind = ref<"all" | "private" | "group" | "selected">("all");
 const loading = ref(true);
 const loaded = ref(false);
+const loadFailed = ref(false);
 const listLoading = ref(false);
 const listError = ref("");
 const hasMore = ref(false);
@@ -67,6 +71,7 @@ const form = reactive({
 
 const weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"];
 const intervalPresets = [5, 15, 30, 60];
+const timezonePresets = ["Asia/Shanghai", "UTC", "Asia/Tokyo", "America/New_York"];
 
 const visibleConversations = computed(() => {
   if (kind.value === "selected") {
@@ -132,6 +137,11 @@ function setWeekdaysPreset(days: number[]) {
   form.weekdays = [...days];
 }
 
+function clearWindow() {
+  form.window_start = "";
+  form.window_end = "";
+}
+
 async function loadConversations(reset = true) {
   if (kind.value === "selected") {
     window.clearTimeout(searchTimer);
@@ -176,6 +186,7 @@ async function load() {
   const token = ++loadToken;
   loading.value = true;
   loaded.value = false;
+  loadFailed.value = false;
   error.value = "";
   try {
     const accountList = await api<Account[]>("/accounts");
@@ -211,7 +222,10 @@ async function load() {
     await loadConversations(true);
     if (token === loadToken) loaded.value = !listError.value;
   } catch (e) {
-    if (token === loadToken) error.value = (e as Error).message;
+    if (token === loadToken) {
+      error.value = (e as Error).message;
+      loadFailed.value = true;
+    }
   } finally {
     if (token === loadToken) loading.value = false;
   }
@@ -245,40 +259,45 @@ function onAccountChange() {
 
 watch(query, scheduleSearch);
 watch(kind, scheduleSearch);
-watch(channelId, () => {
-  window.clearTimeout(searchTimer);
-  loadToken += 1;
-  conversationToken += 1;
-  Object.assign(form, {
-    name: "",
-    account_id: 0,
-    description: "",
-    interval_minutes: 15,
-    window_start: "",
-    window_end: "",
-    weekdays: [1, 2, 3, 4, 5, 6, 7],
-    timezone: "Asia/Shanghai",
-    enabled: false,
-    share_main_port: true,
-    conversation_ids: [],
-  });
-  selected.value = new Set();
-  selectedItems.value = new Map();
-  conversations.value = [];
-  originalPort.value = null;
-  dedicatedEnabled.value = false;
-  dedicatedPort.value = "";
-  query.value = "";
-  kind.value = "all";
-  error.value = "";
-  listError.value = "";
-  listLoading.value = false;
-  loaded.value = false;
-  created.value = null;
-  offset = 0;
-  hasMore.value = false;
-  void load();
-}, { immediate: true });
+watch(
+  channelId,
+  () => {
+    window.clearTimeout(searchTimer);
+    loadToken += 1;
+    conversationToken += 1;
+    Object.assign(form, {
+      name: "",
+      account_id: 0,
+      description: "",
+      interval_minutes: 15,
+      window_start: "",
+      window_end: "",
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      timezone: "Asia/Shanghai",
+      enabled: false,
+      share_main_port: true,
+      conversation_ids: [],
+    });
+    selected.value = new Set();
+    selectedItems.value = new Map();
+    conversations.value = [];
+    originalPort.value = null;
+    dedicatedEnabled.value = false;
+    dedicatedPort.value = "";
+    query.value = "";
+    kind.value = "all";
+    error.value = "";
+    listError.value = "";
+    listLoading.value = false;
+    loaded.value = false;
+    loadFailed.value = false;
+    created.value = null;
+    offset = 0;
+    hasMore.value = false;
+    void load();
+  },
+  { immediate: true },
+);
 
 onUnmounted(() => {
   window.clearTimeout(searchTimer);
@@ -298,7 +317,10 @@ async function syncContacts() {
       `/accounts/${form.account_id}/sync-metadata`,
       { method: "POST" },
     );
-    ui.success("联系人与会话同步完成", `已同步 ${res.conversations} 个会话、${res.contacts} 位联系人`);
+    ui.success(
+      "联系人与会话同步完成",
+      `已同步 ${res.conversations} 个会话、${res.contacts} 位联系人`,
+    );
     if (kind.value === "selected") kind.value = "all";
     await loadConversations(true);
   } catch (e) {
@@ -331,7 +353,11 @@ async function save() {
     return;
   }
   const port = dedicatedPort.value === "" ? null : Number(dedicatedPort.value);
-  if (dedicatedEnabled.value && port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+  if (
+    dedicatedEnabled.value &&
+    port !== null &&
+    (!Number.isInteger(port) || port < 1 || port > 65535)
+  ) {
     error.value = "独立端口必须是 1–65535 的整数";
     return;
   }
@@ -387,80 +413,105 @@ async function closeCreated() {
   created.value = null;
   if (channel) await router.push(`/channels/${channel.id}`);
 }
-
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-6 lg:px-8">
-    <!-- Top Sticky Bar -->
-    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+  <div class="mx-auto max-w-6xl px-4 py-6 pb-24 lg:px-8 lg:pb-8">
+    <!-- Top Header Bar -->
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
       <div class="flex items-center gap-3">
         <RouterLink
           :to="channelId ? `/channels/${channelId}` : '/channels'"
-          class="wa-btn px-2.5 py-1.5"
+          class="md-icon-btn bg-surface-container"
+          aria-label="返回"
+          title="返回"
         >
-          <ArrowLeft class="h-3.5 w-3.5" />
-          返回
+          <ArrowLeft class="h-5 w-5" />
         </RouterLink>
         <div>
-          <h1 class="text-lg font-semibold tracking-tight text-ink">
+          <h1 class="md-headline-md text-on-surface">
             {{ channelId ? "编辑通道配置" : "新建归档通道" }}
           </h1>
-          <p class="text-xs text-ink-2">配置采集白名单、定时排程与只读接入方式</p>
+          <p class="md-body-sm mt-0.5 text-on-surface-variant">
+            配置采集白名单会话、定时执行计划与只读 API 接入方式
+          </p>
         </div>
       </div>
 
       <button
         type="button"
-        class="wa-btn-primary px-4 py-2"
+        class="md-btn-filled hidden sm:inline-flex"
         :disabled="saving || loading || !loaded"
         @click="save"
       >
         <span
           v-if="saving"
-          class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent-fg/30 border-t-accent-fg"
+          class="h-4 w-4 animate-spin rounded-full border-2 border-on-primary/30 border-t-on-primary"
         />
-        <Save v-else class="h-3.5 w-3.5" />
+        <Save v-else class="h-4 w-4" />
         {{ channelId ? "保存修改" : "创建通道并生成凭据" }}
       </button>
     </div>
 
+    <!-- Error Alert -->
     <div
       v-if="error"
-      class="mb-4 rounded-xl border border-danger/25 bg-danger/10 px-4 py-2.5 text-xs text-danger"
+      role="alert"
+      class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[18px] bg-error-container px-4 py-3 text-[13px] font-medium text-on-error-container"
     >
-      {{ error }}
+      <div class="flex items-center gap-2.5">
+        <AlertTriangle class="h-4 w-4 shrink-0" />
+        <span>{{ error }}</span>
+      </div>
+      <button v-if="loadFailed" type="button" class="md-btn-danger-filled md-btn-sm" @click="load">
+        <RefreshCw class="h-3.5 w-3.5" />
+        重新加载
+      </button>
     </div>
 
-    <div v-if="loading" class="flex justify-center py-24">
-      <span class="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+    <!-- Loading Skeleton -->
+    <div v-if="loading" class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)]">
+      <div class="space-y-5">
+        <div class="h-44 animate-pulse rounded-[24px] bg-surface-container" />
+        <div class="h-64 animate-pulse rounded-[24px] bg-surface-container" />
+        <div class="h-48 animate-pulse rounded-[24px] bg-surface-container" />
+      </div>
+      <div class="h-[520px] animate-pulse rounded-[24px] bg-surface-container" />
     </div>
 
     <!-- Dual-Pane Studio Layout -->
-    <div v-else class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)]">
-      <!-- Left Column: Settings Cards -->
+    <div
+      v-else-if="!loadFailed"
+      class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(350px,440px)]"
+    >
+      <!-- Left Column: Form Sections -->
       <div class="space-y-5">
         <!-- Section 1: Basic Identity -->
-        <section class="wa-panel p-5">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-3">基本身份</h2>
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
+        <section class="md-card p-5 sm:p-6">
+          <h2 class="md-title-md text-on-surface">基本身份</h2>
+          <p class="md-body-sm mt-0.5 text-on-surface-variant">命名此归档通道并关联本机微信账号</p>
+
+          <div class="mt-5 grid gap-4 sm:grid-cols-2">
             <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">通道名称</label>
+              <label for="ch-name" class="md-label-md block text-on-surface-variant">通道名称</label>
               <input
+                id="ch-name"
                 v-model="form.name"
-                class="wa-input-sm"
-                placeholder="例如：AI 小组群聊归档"
+                class="md-input-sm"
+                placeholder="例如：产品研发群聊归档"
               />
             </div>
 
             <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">所属微信账号</label>
+              <label for="ch-account" class="md-label-md block text-on-surface-variant">所属微信账号</label>
               <select
+                id="ch-account"
                 v-model.number="form.account_id"
-                class="wa-select w-full"
+                class="md-select w-full"
                 :disabled="!!channelId"
                 @change="onAccountChange"
               >
+                <option v-if="!accounts.length" :value="0">未发现已初始化账号</option>
                 <option v-for="account in accounts" :key="account.id" :value="account.id">
                   {{ account.display_name || account.wxid }}
                 </option>
@@ -468,62 +519,54 @@ async function closeCreated() {
             </div>
 
             <div class="space-y-1.5 sm:col-span-2">
-              <label class="block text-xs font-medium text-ink-2">用途描述（可选）</label>
+              <label for="ch-desc" class="md-label-md block text-on-surface-variant">用途描述（可选）</label>
               <input
+                id="ch-desc"
                 v-model="form.description"
-                class="wa-input-sm"
-                placeholder="说明该通道的归档目的或下游消费方"
+                class="md-input-sm"
+                placeholder="说明该通道的归档目的或下游读取用途"
               />
             </div>
           </div>
         </section>
 
         <!-- Section 2: Schedule -->
-        <section class="wa-panel p-5">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <CalendarClock class="h-4 w-4 text-accent" />
-              <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-3">抓取排程</h2>
+        <section class="md-card p-5 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <div class="flex h-9 w-9 items-center justify-center rounded-[12px] bg-primary-container text-on-primary-container">
+                <CalendarClock class="h-4 w-4" />
+              </div>
+              <div>
+                <h2 class="md-title-md text-on-surface">抓取排程</h2>
+                <p class="md-body-sm text-on-surface-variant">
+                  {{ form.enabled ? "保存后将按周期自动执行增量采集" : "暂不自动采集，仅支持手动立即抓取" }}
+                </p>
+              </div>
             </div>
-            <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-ink">
-              <span>{{ form.enabled ? "已启用定时采集" : "暂不自动采集" }}</span>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="form.enabled"
-                class="wa-switch"
-                :class="form.enabled ? 'bg-accent' : 'bg-muted'"
-                @click="form.enabled = !form.enabled"
-              >
-                <span
-                  class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
-                  :class="form.enabled ? 'translate-x-4' : 'translate-x-0.5'"
-                />
-              </button>
-            </label>
+            <MdSwitch v-model="form.enabled" aria-label="启用定时采集" />
           </div>
 
-          <div class="mt-4 grid gap-4 sm:grid-cols-2">
-            <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">采集频率（分钟）</label>
-              <div class="flex items-center gap-2">
+          <div class="mt-5 grid gap-4 sm:grid-cols-2">
+            <div class="space-y-2">
+              <label for="ch-interval" class="md-label-md block text-on-surface-variant">
+                采集频率（分钟）
+              </label>
+              <div class="flex flex-wrap items-center gap-2">
                 <input
+                  id="ch-interval"
                   v-model.number="form.interval_minutes"
                   type="number"
                   min="1"
-                  class="wa-input-sm tabular w-24 font-mono"
+                  class="md-input-sm tabular w-24 font-mono"
                 />
-                <div class="flex flex-wrap gap-1">
+                <div class="flex flex-wrap gap-1.5">
                   <button
                     v-for="preset in intervalPresets"
                     :key="preset"
                     type="button"
-                    class="rounded-md border px-2 py-1 font-mono text-[11px] transition-colors"
-                    :class="
-                      form.interval_minutes === preset
-                        ? 'border-accent bg-accent/10 text-accent'
-                        : 'border-line bg-canvas text-ink-2 hover:border-line-strong'
-                    "
+                    class="md-chip px-2.5 py-1 font-mono text-[11.5px]"
+                    :class="form.interval_minutes === preset ? 'md-chip-selected' : ''"
                     @click="form.interval_minutes = preset"
                   >
                     {{ preset }}m
@@ -532,56 +575,86 @@ async function closeCreated() {
               </div>
             </div>
 
-            <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">通道时区</label>
-              <input v-model="form.timezone" class="wa-input-sm font-mono" placeholder="Asia/Shanghai" />
+            <div class="space-y-2">
+              <label for="ch-tz" class="md-label-md block text-on-surface-variant">通道时区</label>
+              <input
+                id="ch-tz"
+                v-model="form.timezone"
+                class="md-input-sm font-mono"
+                placeholder="Asia/Shanghai"
+              />
+              <div class="flex flex-wrap gap-1">
+                <button
+                  v-for="tz in timezonePresets"
+                  :key="tz"
+                  type="button"
+                  class="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium transition-colors"
+                  :class="
+                    form.timezone === tz
+                      ? 'bg-secondary-container text-on-secondary-container'
+                      : 'bg-surface-container text-on-surface-variant hover:text-on-surface'
+                  "
+                  @click="form.timezone = tz"
+                >
+                  {{ tz }}
+                </button>
+              </div>
             </div>
 
             <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">允许时段开始（留空表示全天）</label>
-              <input v-model="form.window_start" type="time" class="wa-input-sm tabular" />
+              <div class="flex items-center justify-between">
+                <label for="ch-win-start" class="md-label-md text-on-surface-variant">
+                  允许时段开始（留空表示全天）
+                </label>
+                <button
+                  v-if="form.window_start || form.window_end"
+                  type="button"
+                  class="text-[11px] font-semibold text-primary hover:underline"
+                  @click="clearWindow"
+                >
+                  设为全天
+                </button>
+              </div>
+              <input id="ch-win-start" v-model="form.window_start" type="time" class="md-input-sm tabular" />
             </div>
 
             <div class="space-y-1.5">
-              <label class="block text-xs font-medium text-ink-2">允许时段结束</label>
-              <input v-model="form.window_end" type="time" class="wa-input-sm tabular" />
+              <label for="ch-win-end" class="md-label-md block text-on-surface-variant">允许时段结束</label>
+              <input id="ch-win-end" v-model="form.window_end" type="time" class="md-input-sm tabular" />
             </div>
           </div>
 
-          <div class="mt-4 space-y-2">
-            <div class="flex items-center justify-between text-xs">
-              <span class="font-medium text-ink-2">运行星期</span>
-              <div class="flex items-center gap-2 text-[11px]">
+          <div class="mt-5 space-y-2.5 border-t border-outline-variant/45 pt-4">
+            <div class="flex items-center justify-between text-[12px]">
+              <span class="md-label-md text-on-surface-variant">运行星期</span>
+              <div class="flex items-center gap-2">
                 <button
                   type="button"
-                  class="text-accent hover:underline"
+                  class="text-[12px] font-semibold text-primary hover:underline"
                   @click="setWeekdaysPreset([1, 2, 3, 4, 5])"
                 >
                   仅工作日
                 </button>
-                <span class="text-ink-3">·</span>
+                <span class="text-outline-variant">·</span>
                 <button
                   type="button"
-                  class="text-accent hover:underline"
+                  class="text-[12px] font-semibold text-primary hover:underline"
                   @click="setWeekdaysPreset([1, 2, 3, 4, 5, 6, 7])"
                 >
                   每天
                 </button>
               </div>
             </div>
-            <div class="flex flex-wrap gap-1.5">
+            <div class="flex flex-wrap gap-2">
               <button
                 v-for="(label, idx) in weekdayLabels"
                 :key="idx"
                 type="button"
-                class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
-                :class="
-                  form.weekdays.includes(idx + 1)
-                    ? 'border-accent bg-accent text-accent-fg'
-                    : 'border-line bg-canvas text-ink-2 hover:border-line-strong'
-                "
+                class="md-chip"
+                :class="form.weekdays.includes(idx + 1) ? 'md-chip-selected' : ''"
                 @click="toggleWeekday(idx + 1)"
               >
+                <Check v-if="form.weekdays.includes(idx + 1)" class="h-3.5 w-3.5" />
                 周{{ label }}
               </button>
             </div>
@@ -589,73 +662,60 @@ async function closeCreated() {
         </section>
 
         <!-- Section 3: Read-only Access Topology -->
-        <section class="wa-panel space-y-3 p-5">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-3">只读 API 接入方式</h2>
+        <section class="md-card space-y-3.5 p-5 sm:p-6">
+          <div>
+            <h2 class="md-title-md text-on-surface">只读 API 接入方式</h2>
+            <p class="md-body-sm mt-0.5 text-on-surface-variant">至少保留一种接入方式</p>
+          </div>
 
           <!-- Main Port Share -->
-          <div class="flex items-start justify-between gap-4 rounded-xl border border-line bg-canvas/70 p-3.5">
-            <div class="flex items-start gap-2.5">
-              <Globe2 class="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+          <div class="flex items-start justify-between gap-4 rounded-[18px] bg-surface-low p-4">
+            <div class="flex items-start gap-3">
+              <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-primary-container text-on-primary-container">
+                <Globe2 class="h-4 w-4" />
+              </div>
               <div>
-                <div class="text-xs font-semibold text-ink">在 Web 主端口共享只读 API（推荐）</div>
-                <p class="mt-0.5 text-[11px] leading-relaxed text-ink-2">
-                  与面板共用端口（<code class="font-mono">/api/channel/v1</code>），凭本通道独立 Token 隔离数据，即建即用无需重启 Web。
+                <div class="md-title-sm text-on-surface">在 Web 主端口共享只读 API（推荐）</div>
+                <p class="mt-1 text-[12px] leading-relaxed text-on-surface-variant">
+                  与管理面板共用端口（<code class="font-mono">/api/channel/v1</code>），凭本通道独立 Token 隔离数据，即建即用无需重启 Web。
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              :aria-checked="form.share_main_port"
-              class="wa-switch mt-0.5"
-              :class="form.share_main_port ? 'bg-accent' : 'bg-muted'"
-              @click="form.share_main_port = !form.share_main_port"
-            >
-              <span
-                class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
-                :class="form.share_main_port ? 'translate-x-4' : 'translate-x-0.5'"
-              />
-            </button>
+            <MdSwitch v-model="form.share_main_port" aria-label="启用 Web 主端口共享" />
           </div>
 
           <!-- Dedicated Port -->
-          <div class="rounded-xl border border-line bg-canvas/70 p-3.5">
+          <div class="rounded-[18px] bg-surface-low p-4">
             <div class="flex items-start justify-between gap-4">
-              <div class="flex items-start gap-2.5">
-                <Server class="mt-0.5 h-4 w-4 shrink-0 text-info" />
+              <div class="flex items-start gap-3">
+                <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-tertiary-container text-on-tertiary-container">
+                  <Server class="h-4 w-4" />
+                </div>
                 <div>
-                  <div class="text-xs font-semibold text-ink">启用独立监听端口（按需）</div>
-                  <p class="mt-0.5 text-[11px] leading-relaxed text-ink-2">
+                  <div class="md-title-sm text-on-surface">启用独立监听端口（按需）</div>
+                  <p class="mt-1 text-[12px] leading-relaxed text-on-surface-variant">
                     适合需要防火墙按端口隔离的场景。独立端口在 Web 启动时绑定，变更后需重启 Web。
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="dedicatedEnabled"
-                class="wa-switch mt-0.5"
-                :class="dedicatedEnabled ? 'bg-info' : 'bg-muted'"
-                @click="dedicatedEnabled = !dedicatedEnabled"
-              >
-                <span
-                  class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
-                  :class="dedicatedEnabled ? 'translate-x-4' : 'translate-x-0.5'"
-                />
-              </button>
+              <MdSwitch v-model="dedicatedEnabled" aria-label="启用独立监听端口" />
             </div>
 
-            <div v-if="dedicatedEnabled" class="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-              <label class="text-xs text-ink-2">监听端口号</label>
+            <div
+              v-if="dedicatedEnabled"
+              class="mt-3.5 flex flex-wrap items-center gap-3 border-t border-outline-variant/50 pt-3.5"
+            >
+              <label for="ch-port" class="md-label-md text-on-surface-variant">监听端口号</label>
               <input
+                id="ch-port"
                 v-model="dedicatedPort"
                 type="number"
                 min="1"
                 max="65535"
-                class="wa-input-sm tabular w-36 font-mono"
+                class="md-input-sm tabular w-44 font-mono"
                 :placeholder="channelId && originalPort ? `留空保持 ${originalPort}` : '留空自动分配'"
               />
-              <span v-if="channelId && originalPort" class="text-[11px] text-ink-3">
+              <span v-if="channelId && originalPort" class="text-[12px] text-on-surface-variant">
                 当前端口 {{ originalPort }}
               </span>
             </div>
@@ -664,38 +724,47 @@ async function closeCreated() {
       </div>
 
       <!-- Right Column: Sticky Whitelist Picker -->
-      <section class="wa-panel flex flex-col overflow-hidden lg:sticky lg:top-6 lg:max-h-[calc(100vh-7.5rem)]">
-        <div class="space-y-3 border-b border-line p-4">
+      <section class="md-card flex flex-col overflow-hidden lg:sticky lg:top-6 lg:max-h-[calc(100vh-8rem)]">
+        <div class="space-y-3 border-b border-outline-variant/50 bg-surface-low/65 p-4">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <Users class="h-4 w-4 text-accent" />
-              <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-3">会话白名单</h2>
-              <span class="tabular rounded-full bg-accent/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
+              <Users class="h-4 w-4 text-primary" />
+              <h2 class="md-title-sm text-on-surface">会话白名单</h2>
+              <span class="tabular rounded-full bg-primary-container px-2.5 py-0.5 font-mono text-[11px] font-bold text-on-primary-container">
                 已选 {{ selected.size }}
               </span>
             </div>
             <button
               type="button"
-              class="wa-btn px-2.5 py-1 text-[11px]"
+              class="md-btn-tonal md-btn-sm"
               :disabled="syncing || !form.account_id"
               @click="syncContacts"
             >
-              <RefreshCw class="h-3 w-3" :class="syncing ? 'animate-spin' : ''" />
+              <RefreshCw class="h-3.5 w-3.5" :class="syncing ? 'animate-spin' : ''" />
               同步联系人
             </button>
           </div>
 
           <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+            <Search class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
             <input
               v-model="query"
-              class="wa-input-sm pl-8"
+              class="md-search-pill py-1.5 pl-10 pr-8"
               placeholder="搜索备注、昵称或 wxid..."
             />
+            <button
+              v-if="query"
+              type="button"
+              class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-on-surface/10"
+              aria-label="清空搜索"
+              @click="query = ''"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <div class="flex items-center justify-between gap-2">
-            <div class="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-[11px]">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="md-connected-group">
               <button
                 v-for="opt in [
                   { id: 'all', label: '全部' },
@@ -705,8 +774,8 @@ async function closeCreated() {
                 ] as const"
                 :key="opt.id"
                 type="button"
-                class="rounded-md px-2 py-0.5 font-medium transition-colors"
-                :class="kind === opt.id ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink-2'"
+                class="md-connected-item px-2.5 py-1 text-[11.5px]"
+                :class="kind === opt.id ? 'md-connected-item-active' : ''"
                 @click="kind = opt.id"
               >
                 {{ opt.label }}
@@ -715,7 +784,7 @@ async function closeCreated() {
 
             <button
               type="button"
-              class="text-[11px] font-medium text-accent hover:underline disabled:opacity-45"
+              class="text-[12px] font-semibold text-primary hover:underline disabled:opacity-40"
               :disabled="listLoading || !!listError"
               @click="toggleAllVisible"
             >
@@ -724,67 +793,106 @@ async function closeCreated() {
           </div>
         </div>
 
-        <div class="max-h-[420px] flex-1 divide-y divide-line overflow-y-auto scroll-thin lg:max-h-none">
+        <div class="max-h-[420px] flex-1 divide-y divide-outline-variant/40 overflow-y-auto scroll-thin lg:max-h-none">
           <button
             v-for="item in visibleConversations"
             :key="item.id"
             type="button"
-            class="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-subtle/60"
-            :class="selected.has(item.id) ? 'bg-accent/5' : ''"
+            class="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-low"
+            :class="selected.has(item.id) ? 'bg-primary-container/30' : ''"
             :disabled="listLoading || !!listError"
             @click="toggleConversation(item.id)"
           >
             <span
-              class="flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
+              class="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] border-2 transition-all duration-150"
               :class="
                 selected.has(item.id)
-                  ? 'border-accent bg-accent text-accent-fg'
-                  : 'border-line-strong bg-surface'
+                  ? 'border-primary bg-primary text-on-primary'
+                  : 'border-outline bg-surface-lowest'
               "
             >
-              <Check v-if="selected.has(item.id)" class="h-3 w-3" />
+              <Check v-if="selected.has(item.id)" class="h-3.5 w-3.5 stroke-[2.8]" />
             </span>
 
             <div class="min-w-0 flex-1">
-              <div class="truncate text-xs font-medium text-ink">
+              <div class="truncate text-[13px] font-semibold text-on-surface">
                 {{ item.display_name || item.username }}
               </div>
-              <div class="truncate font-mono text-[10.5px] text-ink-3">{{ item.username }}</div>
+              <div class="truncate font-mono text-[11px] text-on-surface-variant">
+                {{ item.username }}
+              </div>
             </div>
 
-            <span class="shrink-0 rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-2">
+            <span
+              class="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+              :class="
+                item.is_group
+                  ? 'bg-tertiary-container/75 text-on-tertiary-container'
+                  : 'bg-surface-container text-on-surface-variant'
+              "
+            >
               {{ item.is_group ? "群聊" : "私聊" }}
             </span>
           </button>
 
-          <div v-if="listLoading" class="flex justify-center py-8">
-            <span class="h-4 w-4 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+          <div v-if="listLoading" class="flex flex-col items-center justify-center gap-2 py-10">
+            <span class="h-5 w-5 animate-spin rounded-full border-2 border-outline-variant border-t-primary" />
+            <span class="text-[12px] text-on-surface-variant">正在加载会话列表...</span>
           </div>
-          <div v-else-if="listError" class="px-4 py-8 text-center text-xs text-danger">
-            会话加载失败：{{ listError }}
+
+          <div v-else-if="listError" class="flex flex-col items-center gap-3 px-4 py-10 text-center">
+            <div class="text-[12.5px] font-medium text-error">会话加载失败：{{ listError }}</div>
+            <button type="button" class="md-btn-tonal md-btn-sm" @click="loadConversations(true)">
+              <RefreshCw class="h-3.5 w-3.5" />
+              重试加载
+            </button>
           </div>
-          <div v-else-if="!visibleConversations.length" class="px-4 py-10 text-center text-xs text-ink-3">
+
+          <div
+            v-else-if="!visibleConversations.length"
+            class="px-5 py-12 text-center text-[12.5px] leading-relaxed text-on-surface-variant"
+          >
             {{
               kind === "selected"
-                ? "尚未勾选任何会话"
-                : "没有匹配的会话，点击上方「同步联系人」从本地微信库刷新。"
+                ? "尚未勾选任何白名单会话"
+                : "没有匹配的会话，点击上方「同步联系人」从本机微信库刷新。"
             }}
           </div>
         </div>
 
         <div
           v-if="hasMore && !listLoading && kind !== 'selected'"
-          class="border-t border-line bg-subtle/40 p-2"
+          class="border-t border-outline-variant/50 bg-surface-low/65 p-2.5"
         >
           <button
             type="button"
-            class="wa-btn-ghost w-full justify-center text-xs"
+            class="md-btn-tonal md-btn-sm w-full justify-center"
             @click="loadConversations(false)"
           >
             加载更多会话
           </button>
         </div>
       </section>
+    </div>
+
+    <!-- Mobile Sticky Save Bar -->
+    <div
+      v-if="!loading && !loadFailed"
+      class="fixed inset-x-0 bottom-[68px] z-30 border-t border-outline-variant/60 bg-surface-low/95 px-4 py-3 backdrop-blur sm:hidden"
+    >
+      <button
+        type="button"
+        class="md-btn-filled w-full"
+        :disabled="saving || loading || !loaded"
+        @click="save"
+      >
+        <span
+          v-if="saving"
+          class="h-4 w-4 animate-spin rounded-full border-2 border-on-primary/30 border-t-on-primary"
+        />
+        <Save v-else class="h-4 w-4" />
+        {{ channelId ? "保存修改" : "创建通道并生成凭据" }}
+      </button>
     </div>
 
     <!-- Created Credential Vault -->

@@ -23,6 +23,7 @@ import {
 } from "../media";
 import { formatAbsolute } from "../time";
 import StatusPill from "./ui/StatusPill.vue";
+import WavyProgressBar from "./ui/WavyProgressBar.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -68,6 +69,13 @@ const showRetryButton = computed(
   () => allowStart.value && hasRetriableBackfillItems(props.job),
 );
 
+const progressTone = computed(() => {
+  if (props.job?.status === "failed") return "danger" as const;
+  if (props.job?.status === "paused") return "warning" as const;
+  if (props.job?.status === "completed") return "success" as const;
+  return "primary" as const;
+});
+
 const updatedLabel = computed(() => {
   const ts =
     props.job?.finished_at ||
@@ -80,42 +88,42 @@ const updatedLabel = computed(() => {
 });
 
 function badgeClass(tone: string) {
-  if (tone === "success") return "border-ok/25 bg-ok/10 text-ok";
-  if (tone === "warning") return "border-warn/25 bg-warn/10 text-warn";
-  if (tone === "danger") return "border-danger/25 bg-danger/10 text-danger";
-  if (tone === "info") return "border-info/25 bg-info/10 text-info";
-  return "border-line bg-subtle text-ink-2";
+  if (tone === "success") return "bg-success-container text-on-success-container";
+  if (tone === "warning") return "bg-warning-container text-on-warning-container";
+  if (tone === "danger") return "bg-error-container text-on-error-container";
+  if (tone === "info") return "bg-info-container text-on-info-container";
+  return "bg-surface-high text-on-surface-variant";
 }
 </script>
 
 <template>
   <section
-    class="rounded-xl border border-line bg-canvas/85 text-xs"
-    :class="compact ? 'px-3.5 py-2.5' : 'p-4'"
+    class="rounded-[20px] border border-outline-variant/55 bg-surface-container text-[12.5px]"
+    :class="compact ? 'px-4 py-3' : 'p-4 sm:p-5'"
     aria-label="通道历史图片回填控制"
   >
     <!-- Header & Primary Controls -->
-    <div class="flex flex-wrap items-center justify-between gap-2.5">
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 flex-wrap items-center gap-3">
         <div
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent"
+          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-primary-container text-on-primary-container"
         >
-          <Images class="h-3.5 w-3.5" />
+          <Images class="h-4 w-4" />
         </div>
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h3 class="text-xs font-semibold text-ink">历史图片回填</h3>
+            <h3 class="md-title-sm text-on-surface">历史图片回填</h3>
             <StatusPill
               :tone="statusToneValue"
               :label="statusLabelText"
               :pulse="active"
               size="xs"
             />
-            <span class="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-3">
-              按当前通道白名单串行执行
+            <span class="rounded-full bg-surface-lowest px-2.5 py-0.5 text-[10.5px] font-medium text-on-surface-variant">
+              按白名单串行执行
             </span>
           </div>
-          <p v-if="!compact" class="mt-0.5 text-[11px] text-ink-3">
+          <p v-if="!compact" class="mt-0.5 text-[12px] text-on-surface-variant">
             仅扫描通道「{{ channelName }}」白名单内已归档的图片消息；服务重启后可从检查点续跑，全局同时最多运行一个回填任务。
           </p>
         </div>
@@ -125,7 +133,7 @@ function badgeClass(tone: string) {
         <button
           v-if="allowStart"
           type="button"
-          class="wa-btn-primary px-2.5 py-1"
+          class="md-btn-filled md-btn-sm"
           :disabled="busy || loading"
           @click="emit('start', false)"
         >
@@ -136,7 +144,7 @@ function badgeClass(tone: string) {
         <button
           v-if="showRetryButton"
           type="button"
-          class="wa-btn px-2.5 py-1"
+          class="md-btn-tonal md-btn-sm"
           :disabled="busy || loading"
           title="重新处理失败、未下载或缺少依赖的历史图片"
           @click="emit('start', true)"
@@ -148,7 +156,7 @@ function badgeClass(tone: string) {
         <button
           v-if="allowPause"
           type="button"
-          class="wa-btn px-2.5 py-1"
+          class="md-btn-tonal md-btn-sm"
           :disabled="busy"
           @click="emit('pause')"
         >
@@ -159,7 +167,7 @@ function badgeClass(tone: string) {
         <button
           v-if="allowResume"
           type="button"
-          class="wa-btn-primary px-2.5 py-1"
+          class="md-btn-filled md-btn-sm"
           :disabled="busy"
           @click="emit('resume')"
         >
@@ -170,7 +178,7 @@ function badgeClass(tone: string) {
         <button
           v-if="showRefreshChat && job && progress.processed > 0"
           type="button"
-          class="wa-btn px-2.5 py-1"
+          class="md-btn-subtle md-btn-sm"
           title="重新加载当前会话以显示新回填的图片"
           @click="emit('refreshChat')"
         >
@@ -180,7 +188,7 @@ function badgeClass(tone: string) {
 
         <button
           type="button"
-          class="wa-btn-ghost px-2 py-1"
+          class="md-icon-btn h-8 w-8"
           :disabled="loading"
           aria-label="刷新回填进度"
           title="刷新回填进度"
@@ -192,31 +200,31 @@ function badgeClass(tone: string) {
         <button
           v-if="closable"
           type="button"
-          class="wa-btn-ghost px-1.5 py-1"
+          class="md-icon-btn h-8 w-8"
           aria-label="收起回填面板"
           title="收起"
           @click="emit('close')"
         >
-          <X class="h-3.5 w-3.5" />
+          <X class="h-4 w-4" />
         </button>
       </div>
     </div>
 
-    <!-- Error Banner (API / 409 conflict / job error) -->
+    <!-- Error Banner -->
     <div
       v-if="error || job?.error"
-      class="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger"
+      class="mt-3 flex items-start gap-2 rounded-[14px] bg-error-container px-3.5 py-2 text-[12px] font-medium text-on-error-container"
       role="alert"
     >
-      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
       <span class="min-w-0 break-words">{{ error || job?.error }}</span>
     </div>
 
     <!-- Progress Bar & Checkpoint Info -->
-    <div v-if="job" class="mt-2.5 space-y-2">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-ink-2">
-          <span class="tabular font-medium text-ink">
+    <div v-if="job" class="mt-3.5 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-on-surface-variant">
+          <span class="tabular font-semibold text-on-surface">
             进度：{{ progress.processed.toLocaleString() }}
             <template v-if="progress.total > 0">
               / {{ progress.total.toLocaleString() }} 条（{{ progress.percent }}%）
@@ -224,50 +232,33 @@ function badgeClass(tone: string) {
             <template v-else-if="active">（正在统计白名单图片消息...）</template>
             <template v-else> 条</template>
           </span>
-          <span v-if="job.checkpoint_message_id" class="tabular font-mono text-[10.5px] text-ink-3">
+          <span
+            v-if="job.checkpoint_message_id"
+            class="tabular rounded-full bg-surface-lowest px-2 py-0.5 font-mono text-[10.5px] text-on-surface-variant"
+          >
             检查点 #{{ job.checkpoint_message_id }}
           </span>
         </div>
-        <span v-if="updatedLabel" class="tabular text-[10.5px] text-ink-3">
+        <span v-if="updatedLabel" class="tabular text-[11px] text-on-surface-variant">
           更新于 {{ updatedLabel }}
         </span>
       </div>
 
-      <!-- Progress Track -->
-      <div
-        class="h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-        role="progressbar"
-        :aria-valuenow="progress.indeterminate ? undefined : progress.percent"
-        aria-valuemin="0"
-        aria-valuemax="100"
+      <!-- M3 Expressive Wavy Progress Indicator -->
+      <WavyProgressBar
+        :percent="progress.percent"
+        :indeterminate="progress.indeterminate"
+        :wavy="active"
+        :tone="progressTone"
         aria-label="历史图片回填进度"
-      >
-        <div
-          v-if="progress.indeterminate"
-          class="h-full w-1/3 animate-pulse rounded-full bg-info"
-        />
-        <div
-          v-else
-          class="h-full rounded-full transition-all duration-300"
-          :class="
-            job.status === 'failed'
-              ? 'bg-danger'
-              : job.status === 'paused'
-                ? 'bg-warn'
-                : job.status === 'completed'
-                  ? 'bg-ok'
-                  : 'bg-accent'
-          "
-          :style="{ width: `${progress.percent}%` }"
-        />
-      </div>
+      />
 
       <!-- Per-status Breakdown Chips -->
       <div v-if="badges.length" class="flex flex-wrap items-center gap-1.5 pt-0.5">
         <span
           v-for="badge in badges"
           :key="badge.status"
-          class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium"
+          class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
           :class="badgeClass(badge.tone)"
         >
           <span>{{ badge.label }}</span>
@@ -277,7 +268,7 @@ function badgeClass(tone: string) {
     </div>
 
     <!-- Idle Description when Compact & No Job -->
-    <p v-else-if="compact" class="mt-2 text-[11px] text-ink-3">
+    <p v-else-if="compact" class="mt-2.5 text-[12px] leading-relaxed text-on-surface-variant">
       尚未为本通道运行过历史图片回填。点击「开始回填」将仅扫描当前白名单内已归档的图片消息，可随时暂停并在服务重启后从检查点继续。
     </p>
   </section>

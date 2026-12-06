@@ -3,18 +3,21 @@ import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 import {
   AlertTriangle,
+  CalendarCheck,
   Clock,
   Globe2,
   MessageSquareText,
   Pause,
   Pencil,
-  Play,
   Plus,
   Radio,
   RefreshCw,
   Search,
   Server,
+  Star,
   Trash2,
+  X,
+  Zap,
 } from "lucide-vue-next";
 import { api, statusLabel, statusTone } from "../api";
 import type { Channel, SnapshotPolicy } from "../types";
@@ -22,21 +25,26 @@ import { accessNeedsAttention } from "../access";
 import { scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
-import { useWorkspace } from "../stores/workspace";
+import { isFavoriteChannel, useWorkspace } from "../stores/workspace";
 import { visibleSnapshotPolicyError, visibleSnapshotPolicyStatus } from "../snapshotPolicy";
 import StatusPill from "../components/ui/StatusPill.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
+import FavoriteButton from "../components/ui/FavoriteButton.vue";
+import MdTooltip from "../components/ui/MdTooltip.vue";
 
 const ui = useUi();
 const workspace = useWorkspace();
 const now = useNow();
 
-const channels = ref<Channel[]>([]);
+const channels = computed(() => workspace.orderedChannels);
+const favoriteCount = computed(() => workspace.favoriteChannels.length);
 const allowPartialSnapshot = ref(false);
 const loading = ref(true);
+const loadError = ref("");
 const busyId = ref<number | null>(null);
 const query = ref("");
 const filter = ref<"all" | "enabled" | "paused" | "attention">("all");
+let loadToken = 0;
 
 function lastOf(channel: Channel) {
   return scheduleLast(channel.last_run_at, channel.timezone, now.value);
@@ -50,15 +58,6 @@ function nextOf(channel: Channel) {
   });
 }
 
-function needsAttention(channel: Channel) {
-  const status = visibleChannelStatus(channel);
-  return (
-    status === "failed" ||
-    status === "partial" ||
-    accessNeedsAttention(channel)
-  );
-}
-
 function visibleChannelError(channel: Channel) {
   return visibleSnapshotPolicyError(channel.last_error, allowPartialSnapshot.value);
 }
@@ -69,6 +68,11 @@ function visibleChannelStatus(channel: Channel) {
     channel.last_error,
     allowPartialSnapshot.value,
   );
+}
+
+function needsAttention(channel: Channel) {
+  const status = visibleChannelStatus(channel);
+  return status === "failed" || status === "partial" || accessNeedsAttention(channel);
 }
 
 const counts = computed(() => ({
@@ -94,27 +98,43 @@ const filtered = computed(() =>
 );
 
 async function load() {
+  const token = ++loadToken;
+  const snapshot = workspace.captureFetchSnapshot();
   loading.value = true;
+  loadError.value = "";
   try {
     const [channelList, snapshotPolicy] = await Promise.all([
       api<Channel[]>("/channels"),
       api<SnapshotPolicy>("/settings/snapshot-policy").catch(() => null),
     ]);
-    channels.value = channelList;
+    workspace.applyChannelsSnapshot(channelList, snapshot);
+    if (token !== loadToken) return;
     allowPartialSnapshot.value = snapshotPolicy?.allow_partial_snapshot ?? false;
-    workspace.channels = channels.value;
-    workspace.loaded = true;
   } catch (e) {
+    if (token !== loadToken) return;
+    loadError.value = (e as Error).message;
     ui.error("加载通道列表失败", (e as Error).message);
   } finally {
-    loading.value = false;
+    if (token === loadToken) loading.value = false;
+  }
+}
+
+async function toggleFavorite(channel: Channel) {
+  try {
+    const result = await workspace.toggleFavorite(channel);
+    if (result.skipped) return;
+    ui.success(result.isFavorite ? `已收藏置顶「${channel.name}」` : `已取消收藏「${channel.name}」`);
+  } catch (e) {
+    ui.error("更新收藏状态失败", (e as Error).message);
   }
 }
 
 async function toggle(channel: Channel) {
   busyId.value = channel.id;
   try {
-    await api(`/channels/${channel.id}/${channel.enabled ? "pause" : "resume"}`, { method: "POST" });
+    await api(`/channels/${channel.id}/${channel.enabled ? "pause" : "resume"}`, {
+      method: "POST",
+    });
     ui.success(channel.enabled ? `已暂停「${channel.name}」` : `已启用「${channel.name}」`);
     await load();
   } catch (e) {
@@ -140,7 +160,8 @@ async function runNow(channel: Channel) {
 async function remove(channel: Channel) {
   const accepted = await ui.confirm({
     title: `删除通道「${channel.name}」？`,
-    description: "该通道的排程、API Token 与独立只读视图将被移除，但已归档到数据库的历史消息记录仍会保留。",
+    description:
+      "该通道的定时排程、API Token 与独立只读视图将被移除，但已归档到数据库的历史消息记录仍会保留。",
     confirmText: "确认删除",
     tone: "danger",
   });
@@ -161,39 +182,62 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl space-y-5 px-4 py-6 lg:px-8">
+  <div class="mx-auto max-w-6xl space-y-5 px-4 py-6 lg:px-8 lg:py-7">
     <!-- Page Header -->
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 class="text-xl font-semibold tracking-tight text-ink">通道目录</h1>
-        <p class="mt-1 text-xs text-ink-2">
-          每个通道独立管理白名单会话、定时策略、只读 API 与 PostgreSQL 视图
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h1 class="md-headline-md text-on-surface">通道目录</h1>
+          <span
+            v-if="favoriteCount > 0"
+            class="tabular inline-flex items-center gap-1 rounded-full bg-warning-container/80 px-2.5 py-0.5 text-[11.5px] font-semibold text-on-warning-container"
+          >
+            <Star class="h-3.5 w-3.5 fill-current text-warning" />
+            已收藏 {{ favoriteCount }}
+          </span>
+        </div>
+        <p class="md-body-sm mt-1 text-on-surface-variant">
+          每个通道独立管理白名单会话、抓取排程、只读 API 与 PostgreSQL 隔离视图
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <button type="button" class="wa-btn" :disabled="loading" @click="load">
-          <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
+        <button type="button" class="md-btn-subtle" :disabled="loading" @click="load">
+          <RefreshCw class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
           刷新
         </button>
-        <RouterLink to="/channels/new" class="wa-btn-primary">
-          <Plus class="h-3.5 w-3.5" />
+        <RouterLink to="/channels/new" class="md-btn-filled">
+          <Plus class="h-4 w-4" />
           新建通道
         </RouterLink>
       </div>
     </div>
 
-    <!-- Filter & Search Bar -->
+    <!-- Search Pill & M3 Connected Filter Bar -->
     <div class="flex flex-wrap items-center gap-3">
-      <div class="relative min-w-[220px] flex-1 sm:max-w-xs">
-        <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+      <div class="relative min-w-[240px] flex-1 sm:max-w-sm">
+        <Search class="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
         <input
           v-model="query"
-          class="wa-input-sm pl-8"
+          class="md-search-pill pl-10 pr-9"
           placeholder="搜索通道名称、slug 或描述..."
         />
+        <MdTooltip
+          v-if="query"
+          text="清空搜索"
+          class="absolute right-2.5 top-1/2 -translate-y-1/2"
+        >
+          <button
+            type="button"
+            class="inline-flex rounded-full p-1 text-on-surface-variant outline-none transition-colors hover:bg-on-surface/[0.08] hover:text-on-surface focus-visible:ring-2 focus-visible:ring-primary"
+            aria-label="清空搜索"
+            @click="query = ''"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </MdTooltip>
       </div>
 
-      <div class="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs">
+      <div class="md-connected-group overflow-x-auto">
         <button
           v-for="tab in [
             { id: 'all', label: '全部', count: counts.all },
@@ -203,55 +247,90 @@ onMounted(load);
           ] as const"
           :key="tab.id"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors"
-          :class="filter === tab.id ? 'bg-subtle text-ink' : 'text-ink-3 hover:text-ink-2'"
+          class="md-connected-item"
+          :class="filter === tab.id ? 'md-connected-item-active' : ''"
           @click="filter = tab.id"
         >
           <span>{{ tab.label }}</span>
-          <span class="tabular font-mono text-[10px] opacity-70">{{ tab.count }}</span>
+          <span class="tabular font-mono text-[11px] opacity-80">{{ tab.count }}</span>
         </button>
       </div>
     </div>
 
-    <!-- Channel Cards Grid -->
-    <div v-if="loading && !channels.length" class="flex justify-center py-20">
-      <span class="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+    <!-- Load Error Banner -->
+    <div
+      v-if="loadError"
+      role="alert"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-error-container px-5 py-3.5 text-[13px] font-medium text-on-error-container"
+    >
+      <div class="flex items-center gap-2.5">
+        <AlertTriangle class="h-4 w-4 shrink-0" />
+        <span>加载通道列表失败：{{ loadError }}</span>
+      </div>
+      <button type="button" class="md-btn-danger-filled md-btn-sm" @click="load">
+        <RefreshCw class="h-3.5 w-3.5" />
+        重试
+      </button>
     </div>
 
-    <div v-else-if="!filtered.length" class="wa-panel">
+    <!-- Loading Skeleton Grid -->
+    <div v-if="loading && !channels.length" class="grid gap-4 lg:grid-cols-2">
+      <div
+        v-for="n in 4"
+        :key="n"
+        class="h-60 animate-pulse rounded-[24px] bg-surface-container"
+      />
+    </div>
+
+    <!-- Empty State -->
+    <div v-else-if="!filtered.length && !loadError" class="md-card">
       <EmptyState
         :icon="Radio"
         :title="channels.length ? '没有符合筛选条件的通道' : '还没有任何归档通道'"
         :description="
           channels.length
-            ? '试试清空搜索词或切换上方状态标签。'
+            ? '试试清空搜索关键词或切换上方的状态筛选。'
             : '新建通道后即可绑定白名单会话并配置自动抓取频率。'
         "
       >
-        <template v-if="!channels.length" #action>
-          <RouterLink to="/channels/new" class="wa-btn-primary">
-            <Plus class="h-3.5 w-3.5" />
+        <template #action>
+          <button
+            v-if="channels.length"
+            type="button"
+            class="md-btn-tonal"
+            @click="
+              query = '';
+              filter = 'all';
+            "
+          >
+            重置筛选
+          </button>
+          <RouterLink v-else to="/channels/new" class="md-btn-filled">
+            <Plus class="h-4 w-4" />
             新建通道
           </RouterLink>
         </template>
       </EmptyState>
     </div>
 
+    <!-- M3 Expressive Channel Cards Grid -->
     <div v-else class="grid gap-4 lg:grid-cols-2">
       <article
         v-for="channel in filtered"
         :key="channel.id"
-        class="wa-panel flex flex-col justify-between transition-colors hover:border-line-strong"
+        class="md-card flex flex-col justify-between overflow-hidden hover:border-outline/70 hover:shadow-m3-2"
+        :class="isFavoriteChannel(channel) ? 'border-warning/45' : ''"
       >
-        <div class="p-4">
+        <div class="p-5">
+          <!-- Card Header -->
           <div class="flex items-start justify-between gap-3">
-            <div class="flex min-w-0 items-start gap-3">
+            <div class="flex min-w-0 items-start gap-3.5">
               <div
-                class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border text-sm font-semibold"
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] text-[15px] font-bold"
                 :class="
                   channel.enabled
-                    ? 'border-accent/25 bg-accent/10 text-accent'
-                    : 'border-line bg-subtle text-ink-3'
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'bg-surface-high text-on-surface-variant'
                 "
               >
                 {{ channel.name.slice(0, 1) }}
@@ -260,10 +339,16 @@ onMounted(load);
                 <div class="flex flex-wrap items-center gap-2">
                   <RouterLink
                     :to="`/channels/${channel.id}`"
-                    class="truncate text-sm font-semibold text-ink transition-colors hover:text-accent"
+                    class="md-title-md truncate text-on-surface transition-colors hover:text-primary"
                   >
                     {{ channel.name }}
                   </RouterLink>
+                  <span
+                    v-if="isFavoriteChannel(channel)"
+                    class="rounded-full bg-warning-container/85 px-2 py-0.5 text-[10.5px] font-semibold text-on-warning-container"
+                  >
+                    已置顶
+                  </span>
                   <StatusPill
                     :tone="statusTone(visibleChannelStatus(channel))"
                     :label="statusLabel(visibleChannelStatus(channel))"
@@ -272,96 +357,110 @@ onMounted(load);
                   />
                   <span
                     v-if="!channel.enabled"
-                    class="rounded-full border border-line bg-subtle px-2 py-0.5 text-[10px] font-medium text-ink-3"
+                    class="rounded-full bg-surface-high px-2 py-0.5 text-[10.5px] font-semibold text-on-surface-variant"
                   >
                     已暂停
                   </span>
                 </div>
-                <p class="mt-0.5 truncate text-xs text-ink-3">
+                <p class="mt-1 truncate text-[12.5px] text-on-surface-variant">
                   {{ channel.description || `slug: ${channel.slug}` }}
                 </p>
               </div>
             </div>
 
-            <span
-              class="tabular shrink-0 rounded-md bg-subtle px-2 py-0.5 font-mono text-[11px] font-medium text-ink-2"
-            >
-              每 {{ channel.interval_minutes }}m
-            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <FavoriteButton
+                :active="isFavoriteChannel(channel)"
+                :busy="workspace.isFavoritePending(channel.id)"
+                :channel-name="channel.name"
+                @toggle="toggleFavorite(channel)"
+              />
+              <span
+                class="tabular shrink-0 rounded-full bg-surface-container px-2.5 py-1 font-mono text-[11.5px] font-bold text-on-surface-variant"
+              >
+                每 {{ channel.interval_minutes }}m
+              </span>
+            </div>
           </div>
 
-          <!-- Access & Scope Pills -->
-          <div class="mt-3.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-2">
-            <span class="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5">
-              <MessageSquareText class="h-3 w-3 text-ink-3" />
+          <!-- Metadata Chips -->
+          <div class="mt-4 flex flex-wrap items-center gap-2 text-[11.5px]">
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 font-medium text-on-surface">
+              <MessageSquareText class="h-3.5 w-3.5 text-on-surface-variant" />
               <span class="tabular">{{ channel.source_count }} 个会话</span>
             </span>
             <span
               v-if="channel.share_main_port"
-              class="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5"
+              class="inline-flex items-center gap-1.5 rounded-full bg-primary-container/60 px-2.5 py-1 font-medium text-on-primary-container"
             >
-              <Globe2 class="h-3 w-3 text-accent" />
+              <Globe2 class="h-3.5 w-3.5" />
               主端口共享
             </span>
             <span
               v-if="channel.api_port"
-              class="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5 font-mono"
+              class="inline-flex items-center gap-1.5 rounded-full bg-tertiary-container/75 px-2.5 py-1 font-mono font-semibold text-on-tertiary-container"
             >
-              <Server class="h-3 w-3 text-info" />
+              <Server class="h-3.5 w-3.5" />
               :{{ channel.api_port }}
             </span>
             <span
               v-if="accessNeedsAttention(channel)"
-              class="inline-flex items-center gap-1 rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 text-warn"
+              class="inline-flex items-center gap-1.5 rounded-full bg-warning-container px-2.5 py-1 font-semibold text-on-warning-container"
             >
-              <AlertTriangle class="h-3 w-3" />
+              <AlertTriangle class="h-3.5 w-3.5" />
               接入待确认
             </span>
           </div>
 
-          <!-- Schedule Readout -->
-          <div class="mt-3.5 grid grid-cols-2 gap-3 rounded-lg border border-line bg-canvas/70 px-3 py-2.5 text-[11px]">
+          <!-- Schedule Tonal Inset -->
+          <div class="mt-4 grid grid-cols-2 gap-3 rounded-[16px] bg-surface-low px-3.5 py-3 text-[12px]">
             <div>
-              <div class="text-ink-3">上次运行</div>
-              <div class="tabular mt-0.5 font-medium text-ink">{{ lastOf(channel).absolute }}</div>
-              <div v-if="lastOf(channel).relative" class="mt-0.5 text-[10px] text-ink-3">
+              <div class="text-[11px] font-medium text-on-surface-variant">上次运行</div>
+              <div class="tabular mt-0.5 font-semibold text-on-surface">
+                {{ lastOf(channel).absolute }}
+              </div>
+              <div v-if="lastOf(channel).relative" class="mt-0.5 text-[11px] text-on-surface-variant">
                 {{ lastOf(channel).relative }} · 新增 {{ channel.last_inserted }}
               </div>
             </div>
             <div>
-              <div class="text-ink-3">下次排程</div>
-              <div class="tabular mt-0.5 font-medium text-ink">{{ nextOf(channel).absolute }}</div>
+              <div class="text-[11px] font-medium text-on-surface-variant">下次排程</div>
+              <div v-if="nextOf(channel).status !== 'paused'" class="tabular mt-0.5 font-semibold text-on-surface">
+                {{ nextOf(channel).absolute }}
+              </div>
               <div v-if="nextOf(channel).label" class="mt-0.5">
                 <span
-                  class="inline-flex items-center gap-1 text-[10px] font-medium"
-                  :class="nextOf(channel).status === 'due' ? 'text-warn' : 'text-ink-3'"
+                  class="inline-flex items-center gap-1 text-[11px] font-semibold"
+                  :class="nextOf(channel).status === 'due' ? 'text-warning' : 'text-on-surface-variant'"
                 >
-                  <Clock class="h-2.5 w-2.5" />
+                  <Clock class="h-3 w-3" />
                   {{ nextOf(channel).label }}
                 </span>
               </div>
-              <div v-else-if="nextOf(channel).relative" class="mt-0.5 text-[10px] text-ink-3">
+              <div v-else-if="nextOf(channel).relative" class="mt-0.5 text-[11px] text-on-surface-variant">
                 {{ nextOf(channel).relative }}
               </div>
             </div>
           </div>
 
+          <!-- Inline Error Callout -->
           <div
             v-if="visibleChannelError(channel)"
-            class="mt-3 truncate rounded-lg border border-danger/25 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger"
+            class="mt-3 flex items-center gap-2 rounded-[14px] bg-error-container px-3 py-2 text-[11.5px] font-medium text-on-error-container"
             :title="visibleChannelError(channel) || undefined"
           >
-            {{ visibleChannelError(channel) }}
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{{ visibleChannelError(channel) }}</span>
           </div>
         </div>
 
         <!-- Card Action Footer -->
-        <div class="flex items-center justify-between gap-2 border-t border-line bg-subtle/40 px-4 py-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant/45 bg-surface-low/65 px-4 py-3">
           <div class="flex items-center gap-1.5">
-            <RouterLink :to="`/channels/${channel.id}`" class="wa-btn px-2.5 py-1">
+            <RouterLink :to="`/channels/${channel.id}`" class="md-btn-tonal md-btn-sm">
               阅读归档
             </RouterLink>
-            <RouterLink :to="`/channels/${channel.id}/edit`" class="wa-btn-ghost px-2 py-1">
+            <RouterLink :to="`/channels/${channel.id}/edit`" class="md-btn-text md-btn-sm">
               <Pencil class="h-3.5 w-3.5" />
               配置
             </RouterLink>
@@ -369,32 +468,34 @@ onMounted(load);
           <div class="flex items-center gap-1">
             <button
               type="button"
-              class="wa-btn-ghost px-2 py-1"
+              class="md-btn-text md-btn-sm"
               :disabled="busyId === channel.id"
               @click="runNow(channel)"
             >
-              <Play class="h-3.5 w-3.5" />
+              <Zap class="h-3.5 w-3.5" />
               立抓
             </button>
             <button
               type="button"
-              class="wa-btn-ghost px-2 py-1"
+              class="md-btn-text md-btn-sm"
               :disabled="busyId === channel.id"
               @click="toggle(channel)"
             >
               <Pause v-if="channel.enabled" class="h-3.5 w-3.5" />
-              <Play v-else class="h-3.5 w-3.5" />
+              <CalendarCheck v-else class="h-3.5 w-3.5" />
               {{ channel.enabled ? "暂停" : "启用" }}
             </button>
-            <button
-              type="button"
-              class="wa-btn-ghost px-2 py-1 text-danger hover:bg-danger/10 hover:text-danger"
-              title="删除通道"
-              :disabled="busyId === channel.id"
-              @click="remove(channel)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
+            <MdTooltip text="删除通道" :disabled="busyId === channel.id">
+              <button
+                type="button"
+                class="md-icon-btn h-8 w-8 text-error hover:bg-error-container hover:text-on-error-container"
+                aria-label="删除通道"
+                :disabled="busyId === channel.id"
+                @click="remove(channel)"
+              >
+                <Trash2 class="h-4 w-4" />
+              </button>
+            </MdTooltip>
           </div>
         </div>
       </article>

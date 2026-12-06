@@ -9,18 +9,18 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex flex-col items-center justify-center px-6 py-14 text-center">
+  <div class="flex flex-col items-center justify-center px-6 py-16 text-center">
     <div
       v-if="icon"
-      class="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-subtle text-ink-3"
+      class="mb-4 flex h-14 w-14 items-center justify-center rounded-[20px] bg-secondary-container/70 text-on-secondary-container"
     >
-      <component :is="icon" class="h-5 w-5" />
+      <component :is="icon" class="h-6 w-6" />
     </div>
-    <h4 class="text-sm font-medium text-ink">{{ title }}</h4>
-    <p v-if="description" class="mt-1 max-w-sm text-xs leading-relaxed text-ink-2">
+    <h4 class="md-title-md text-on-surface">{{ title }}</h4>
+    <p v-if="description" class="md-body-sm mt-1.5 max-w-md text-on-surface-variant">
       {{ description }}
     </p>
-    <div v-if="$slots.action" class="mt-4">
+    <div v-if="$slots.action" class="mt-5 flex flex-wrap items-center justify-center gap-2">
       <slot name="action" />
     </div>
   </div>

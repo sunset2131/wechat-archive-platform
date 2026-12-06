@@ -10,6 +10,15 @@ from pathlib import Path
 _CONFIGURED = False
 
 
+class AccessLogWithoutQuery(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            address, method, target, version, status = args
+            record.args = (address, method, target.partition("?")[0], version, status)
+        return True
+
+
 def setup_logging(level: str = "INFO", log_dir: Path | None = None) -> None:
     global _CONFIGURED
     if _CONFIGURED:
@@ -17,6 +26,7 @@ def setup_logging(level: str = "INFO", log_dir: Path | None = None) -> None:
 
     root = logging.getLogger()
     root.setLevel(level.upper())
+    logging.getLogger("uvicorn.access").addFilter(AccessLogWithoutQuery())
 
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)-8s %(name)s: %(message)s",

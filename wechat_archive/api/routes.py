@@ -9,16 +9,19 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db.models import (
     Account,
+    AdminUser,
     ApiToken,
     Channel,
     ChannelDbRole,
+    ChannelFavorite,
     ChannelRun,
     ChannelSource,
     Contact,
@@ -49,6 +52,7 @@ from ..services.snapshot_policy import (
 from ..worker.scheduler import compute_next_run as worker_next_run
 from .channel_access import ChannelApiAccessState, describe_channel_access
 from .channel_ports import get_listener_state
+from .message_filters import ArchiveFilters
 from .schemas import (
     ApiTokenIn,
     ApiTokenOut,
@@ -56,6 +60,7 @@ from .schemas import (
     ChannelCreate,
     ChannelCreated,
     ChannelDbAccess,
+    ChannelFavoriteOut,
     ChannelOut,
     ChannelRunOut,
     ChannelUpdate,
@@ -142,7 +147,7 @@ def _resolve_cursor(
     return before_id, before_time
 
 
-def _channel_out(db: Session, channel: Channel) -> ChannelOut:
+def _channel_out(db: Session, channel: Channel, *, is_favorite: bool = False) -> ChannelOut:
     count = db.scalar(
         select(func.count())
         .select_from(ChannelSource)
@@ -168,6 +173,7 @@ def _channel_out(db: Session, channel: Channel) -> ChannelOut:
     return item.model_copy(
         update={
             "source_count": int(count or 0),
+            "is_favorite": is_favorite,
             "api_access": ChannelApiAccess.model_validate(access.as_dict()),
             "db_access": ChannelDbAccess(
                 role=db_role.role_name if db_role else None,
@@ -175,6 +181,11 @@ def _channel_out(db: Session, channel: Channel) -> ChannelOut:
             ),
         }
     )
+
+
+def _channel_out_for_admin(db: Session, channel: Channel, admin: AdminUser) -> ChannelOut:
+    favorite = db.get(ChannelFavorite, (admin.id, channel.id)) is not None
+    return _channel_out(db, channel, is_favorite=favorite)
 
 
 def _slugify(value: str) -> str:
@@ -364,8 +375,16 @@ def sync_account_metadata(
 
 
 @router.get("/channels", response_model=list[ChannelOut])
-def list_channels(db: Session = Depends(get_db), _=Depends(current_admin)):
-    return [_channel_out(db, item) for item in db.scalars(select(Channel).order_by(Channel.id))]
+def list_channels(
+    db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)
+):
+    favorites = set(db.scalars(
+        select(ChannelFavorite.channel_id).where(ChannelFavorite.admin_user_id == admin.id)
+    ))
+    return [
+        _channel_out(db, item, is_favorite=item.id in favorites)
+        for item in db.scalars(select(Channel).order_by(Channel.id))
+    ]
 
 
 @router.post("/channels", response_model=ChannelCreated)
@@ -421,11 +440,39 @@ def create_channel(
 
 
 @router.get("/channels/{channel_id}", response_model=ChannelOut)
-def get_channel(channel_id: int, db: Session = Depends(get_db), _=Depends(current_admin)):
+def get_channel(
+    channel_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)
+):
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
-    return _channel_out(db, channel)
+    return _channel_out_for_admin(db, channel, admin)
+
+
+@router.put("/channels/{channel_id}/favorite", response_model=ChannelFavoriteOut)
+@router.delete("/channels/{channel_id}/favorite", response_model=ChannelFavoriteOut)
+def set_channel_favorite(
+    channel_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+):
+    channel = db.get(Channel, channel_id, with_for_update={"read": True, "key_share": True})
+    if channel is None:
+        raise HTTPException(status_code=404, detail="未找到通道")
+    favorite = request.method == "PUT"
+    if favorite:
+        db.execute(
+            insert(ChannelFavorite)
+            .values(admin_user_id=admin.id, channel_id=channel_id)
+            .on_conflict_do_nothing()
+        )
+    else:
+        db.execute(delete(ChannelFavorite).where(
+            ChannelFavorite.admin_user_id == admin.id,
+            ChannelFavorite.channel_id == channel_id,
+        ))
+    return ChannelFavoriteOut(is_favorite=favorite)
 
 
 @router.put("/channels/{channel_id}", response_model=ChannelOut)
@@ -433,7 +480,7 @@ def update_channel(
     channel_id: int,
     payload: ChannelUpdate,
     db: Session = Depends(get_db),
-    _=Depends(require_admin),
+    admin: AdminUser = Depends(require_admin),
 ):
     with channel_db_lock(db, channel_id) as db:
         if db.get(Channel, channel_id) is None:
@@ -490,7 +537,7 @@ def update_channel(
             else:
                 channel.next_run_at = None
             db.commit()
-        return _channel_out(db, channel)
+        return _channel_out_for_admin(db, channel, admin)
 
 
 @router.delete("/channels/{channel_id}")
@@ -544,25 +591,29 @@ def run_channel(
 
 
 @router.post("/channels/{channel_id}/pause", response_model=ChannelOut)
-def pause_channel(channel_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
+def pause_channel(
+    channel_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(require_admin)
+):
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
     channel.enabled = False
     channel.next_run_at = None
     db.commit()
-    return _channel_out(db, channel)
+    return _channel_out_for_admin(db, channel, admin)
 
 
 @router.post("/channels/{channel_id}/resume", response_model=ChannelOut)
-def resume_channel(channel_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
+def resume_channel(
+    channel_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(require_admin)
+):
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
     channel.enabled = True
     channel.next_run_at = worker_next_run(channel, datetime.now(timezone.utc))
     db.commit()
-    return _channel_out(db, channel)
+    return _channel_out_for_admin(db, channel, admin)
 
 
 @router.post("/channels/{channel_id}/rotate-db-password")
@@ -628,6 +679,7 @@ def channel_sources(channel_id: int, db: Session = Depends(get_db), _=Depends(cu
 def channel_messages(
     channel_id: int,
     conversation_id: int,
+    filters: ArchiveFilters,
     before_id: int | None = None,
     before_time: datetime | None = None,
     limit: int = 50,
@@ -651,6 +703,7 @@ def channel_messages(
         .where(
             ChannelSource.channel_id == channel_id,
             Message.conversation_id == conversation_id,
+            *filters.conditions(),
         )
     )
     if before_id is not None and before_time is not None:

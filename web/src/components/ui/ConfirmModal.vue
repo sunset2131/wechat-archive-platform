@@ -1,64 +1,80 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from "vue";
+import { ref, watch } from "vue";
 import { AlertTriangle, ShieldQuestion } from "lucide-vue-next";
 import { useUi } from "../../stores/ui";
+import ModalDialog from "./ModalDialog.vue";
 
 const ui = useUi();
+const modalRef = ref<InstanceType<typeof ModalDialog> | null>(null);
 
-function onKeydown(event: KeyboardEvent) {
-  if (!ui.activeConfirm) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    ui.resolveConfirm(false);
-  }
-}
-
-onMounted(() => window.addEventListener("keydown", onKeydown));
-onUnmounted(() => window.removeEventListener("keydown", onKeydown));
+watch(
+  () => ui.activeConfirm,
+  (active) => {
+    if (active) {
+      modalRef.value?.focusInitial();
+    }
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
-  <Transition name="fade">
+  <ModalDialog
+    ref="modalRef"
+    :open="Boolean(ui.activeConfirm)"
+    variant="center"
+    aria-labelledby="m3-confirm-title"
+    :aria-describedby="ui.activeConfirm?.description ? 'm3-confirm-desc' : undefined"
+    @close="ui.resolveConfirm(false)"
+  >
     <div
       v-if="ui.activeConfirm"
-      class="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-      role="dialog"
-      aria-modal="true"
-      @click.self="ui.resolveConfirm(false)"
+      class="w-full rounded-[28px] bg-surface-high p-6 text-on-surface shadow-m3-4"
     >
-      <div class="w-full max-w-md rounded-2xl border border-line bg-elevated p-5 shadow-modal">
-        <div class="flex items-start gap-3">
-          <div
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
-            :class="
-              ui.activeConfirm.tone === 'danger'
-                ? 'border-danger/25 bg-danger/10 text-danger'
-                : 'border-accent/25 bg-accent/10 text-accent'
-            "
-          >
-            <AlertTriangle v-if="ui.activeConfirm.tone === 'danger'" class="h-4 w-4" />
-            <ShieldQuestion v-else class="h-4 w-4" />
-          </div>
-          <div class="min-w-0 flex-1">
-            <h3 class="text-sm font-semibold text-ink">{{ ui.activeConfirm.title }}</h3>
-            <p v-if="ui.activeConfirm.description" class="mt-1.5 text-xs leading-relaxed text-ink-2">
-              {{ ui.activeConfirm.description }}
-            </p>
-          </div>
+      <div class="flex flex-col items-center text-center">
+        <div
+          class="mb-4 flex h-12 w-12 items-center justify-center rounded-[16px]"
+          :class="
+            ui.activeConfirm.tone === 'danger'
+              ? 'bg-error-container text-on-error-container'
+              : 'bg-primary-container text-on-primary-container'
+          "
+        >
+          <AlertTriangle v-if="ui.activeConfirm.tone === 'danger'" class="h-5 w-5" />
+          <ShieldQuestion v-else class="h-5 w-5" />
         </div>
-        <div class="mt-5 flex justify-end gap-2">
-          <button type="button" class="wa-btn" @click="ui.resolveConfirm(false)">
-            {{ ui.activeConfirm.cancelText || "取消" }}
-          </button>
-          <button
-            type="button"
-            :class="ui.activeConfirm.tone === 'danger' ? 'wa-btn-danger' : 'wa-btn-primary'"
-            @click="ui.resolveConfirm(true)"
-          >
-            {{ ui.activeConfirm.confirmText || "确认" }}
-          </button>
-        </div>
+
+        <h3 id="m3-confirm-title" class="md-headline-sm text-on-surface">
+          {{ ui.activeConfirm.title }}
+        </h3>
+        <p
+          v-if="ui.activeConfirm.description"
+          id="m3-confirm-desc"
+          class="md-body-md mt-2.5 text-on-surface-variant"
+        >
+          {{ ui.activeConfirm.description }}
+        </p>
+      </div>
+
+      <div class="mt-6 flex items-center justify-end gap-2">
+        <button
+          type="button"
+          data-modal-initial-focus
+          class="md-btn-text"
+          @click="ui.resolveConfirm(false)"
+        >
+          {{ ui.activeConfirm.cancelText || "取消" }}
+        </button>
+        <button
+          type="button"
+          :class="
+            ui.activeConfirm.tone === 'danger' ? 'md-btn-danger-filled' : 'md-btn-filled'
+          "
+          @click="ui.resolveConfirm(true)"
+        >
+          {{ ui.activeConfirm.confirmText || "确认" }}
+        </button>
       </div>
     </div>
-  </Transition>
+  </ModalDialog>
 </template>

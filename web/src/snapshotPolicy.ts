@@ -40,7 +40,8 @@ export function visibleSnapshotPolicyError(
       "",
     )
     .split(/[;；]\s*/)
-    .filter((part) => !snapshotOnlyMessages.some((pattern) => pattern.test(part.trim())))
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !snapshotOnlyMessages.some((pattern) => pattern.test(part)))
     .join("；")
     .replace(/[;；\s]+$/, "")
     .trim();

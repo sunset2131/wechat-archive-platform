@@ -15,6 +15,7 @@ from ..db.session import get_db
 from ..security import hash_token
 from ..archive.media import message_media_payloads, resolve_asset_path
 from .schemas import MessageOut
+from .message_filters import ArchiveFilters
 
 router = APIRouter(prefix="/api/channel/v1")
 
@@ -102,6 +103,7 @@ def sources(
 def messages(
     request: Request,
     conversation_id: int,
+    filters: ArchiveFilters,
     before_id: int | None = None,
     before_time: datetime | None = None,
     limit: int = Query(default=50, ge=1, le=200),
@@ -147,6 +149,7 @@ def messages(
             Channel.share_main_port.is_(True),
             ChannelSource.channel_id == channel.id,
             Message.conversation_id == conversation_id,
+            *filters.conditions(),
         )
     )
     if before_id is not None and before_time is not None:

@@ -71,39 +71,41 @@ onUnmounted(() => window.clearTimeout(feedbackTimer));
 <template>
   <dialog
     ref="dialog"
-    class="m-auto w-full bg-transparent p-4 backdrop:bg-black/55 backdrop:backdrop-blur-[2px]"
+    class="m-auto w-full bg-transparent p-4 backdrop:bg-scrim/55 backdrop:backdrop-blur-[2px]"
     :class="wide ? 'max-w-4xl' : 'max-w-2xl'"
     :aria-label="title || '一次性凭据保险箱'"
     @cancel.prevent
   >
-    <div class="flex max-h-[90vh] flex-col overflow-hidden rounded-2xl border border-line bg-elevated text-ink shadow-modal">
+    <div
+      class="flex max-h-[90vh] flex-col overflow-hidden rounded-[28px] bg-surface-high text-on-surface shadow-m3-4"
+    >
       <!-- Header -->
-      <div class="flex items-start justify-between gap-3 border-b border-line bg-surface px-5 py-4">
-        <div class="flex items-start gap-3">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
-            <KeyRound class="h-4 w-4" />
-          </div>
-          <div>
-            <h3 class="text-sm font-semibold text-ink">{{ title || "一次性凭据保险箱" }}</h3>
-            <p class="mt-0.5 text-xs text-ink-2">
-              明文凭据仅在此刻展示一次，关闭后无法找回。请先复制并妥善保存。
-            </p>
-          </div>
+      <div class="flex items-start gap-3.5 border-b border-outline-variant/60 bg-surface-low px-6 py-5">
+        <div
+          class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-primary-container text-on-primary-container"
+        >
+          <KeyRound class="h-5 w-5" />
+        </div>
+        <div class="min-w-0">
+          <h3 class="md-headline-sm text-on-surface">{{ title || "一次性凭据保险箱" }}</h3>
+          <p class="md-body-sm mt-1 text-on-surface-variant">
+            明文凭据仅在此刻展示一次，关闭后无法再次找回。请先复制并妥善保存。
+          </p>
         </div>
       </div>
 
       <!-- Scrollable Body -->
-      <div class="flex-1 space-y-4 overflow-y-auto p-5 scroll-thin">
+      <div class="flex-1 space-y-4 overflow-y-auto bg-surface p-6 scroll-thin">
         <!-- API Token Block -->
         <div
           v-if="token"
-          class="rounded-xl border border-accent/30 bg-accent/10 p-3.5"
+          class="rounded-[20px] bg-primary-container/65 p-4 text-on-primary-container"
         >
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-ink">通道 API Token</span>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="md-title-sm">通道 API Token</span>
             <button
               type="button"
-              class="wa-btn-primary px-2.5 py-1 text-[11px]"
+              class="md-btn-filled md-btn-sm"
               @click="copy('token', token, tokenEl)"
             >
               <Check v-if="copied === 'token'" class="h-3.5 w-3.5" />
@@ -113,80 +115,94 @@ onUnmounted(() => window.clearTimeout(feedbackTimer));
           </div>
           <pre
             ref="tokenEl"
-            class="mt-2 select-all break-all whitespace-pre-wrap rounded-lg border border-accent/20 bg-surface px-3 py-2 font-mono text-xs text-ink"
+            class="mt-3 select-all whitespace-pre-wrap break-all rounded-[14px] bg-surface-lowest px-4 py-3 font-mono text-[12.5px] font-medium text-on-surface shadow-m3-1"
           >{{ token }}</pre>
-          <div v-if="failed === 'token'" class="mt-2 text-[11px] text-warn">
+          <div
+            v-if="failed === 'token'"
+            class="mt-2.5 rounded-[12px] bg-warning-container px-3 py-1.5 text-[11.5px] font-medium text-on-warning-container"
+          >
             剪贴板受限，Token 已自动选中，请按 Ctrl+C / ⌘C 手动复制。
           </div>
-          <p class="mt-2 text-[11px] text-ink-2">
-            请求头：<code class="font-mono text-ink">X-Channel-Token</code>（主端口共享与独立端口通用）。
+          <p class="mt-2.5 text-[12px] opacity-85">
+            请求头：<code class="font-mono font-semibold">X-Channel-Token</code>（主端口共享与独立端口通用）。
           </p>
         </div>
 
         <!-- PostgreSQL Read-only Role Block -->
         <div
           v-if="dbRole || dbPassword"
-          class="rounded-xl border border-line bg-subtle/60 p-3.5"
+          class="rounded-[20px] bg-surface-container p-4"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-ink">PostgreSQL 只读凭据</span>
+            <span class="md-title-sm text-on-surface">PostgreSQL 只读凭据</span>
             <div class="flex items-center gap-1.5">
               <button
                 type="button"
-                class="wa-btn px-2 py-1 text-[11px]"
+                class="md-btn-tonal md-btn-sm"
                 @click="copy('role', dbRole || '', roleEl)"
               >
-                <Check v-if="copied === 'role'" class="h-3 w-3 text-ok" />
-                <Copy v-else class="h-3 w-3" />
+                <Check v-if="copied === 'role'" class="h-3.5 w-3.5 text-success" />
+                <Copy v-else class="h-3.5 w-3.5" />
                 {{ copied === "role" ? "已复制角色" : "复制角色名" }}
               </button>
               <button
                 type="button"
-                class="wa-btn px-2 py-1 text-[11px]"
+                class="md-btn-tonal md-btn-sm"
                 @click="copy('db', dbPassword || '', passwordEl)"
               >
-                <Check v-if="copied === 'db'" class="h-3 w-3 text-ok" />
-                <Copy v-else class="h-3 w-3" />
+                <Check v-if="copied === 'db'" class="h-3.5 w-3.5 text-success" />
+                <Copy v-else class="h-3.5 w-3.5" />
                 {{ copied === "db" ? "已复制密码" : "复制密码" }}
               </button>
             </div>
           </div>
 
-          <div class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
-            <div class="rounded-lg border border-line bg-surface px-3 py-2">
-              <div class="text-[10px] uppercase tracking-wider text-ink-3">角色名</div>
-              <pre ref="roleEl" class="mt-0.5 select-all break-all whitespace-pre-wrap font-mono text-xs text-ink">{{ dbRole || "—" }}</pre>
+          <div class="mt-3 grid gap-3 sm:grid-cols-2">
+            <div class="rounded-[14px] bg-surface-lowest px-3.5 py-2.5">
+              <div class="md-label-sm text-on-surface-variant">角色名</div>
+              <pre
+                ref="roleEl"
+                class="mt-1 select-all whitespace-pre-wrap break-all font-mono text-[12.5px] font-semibold text-on-surface"
+              >{{ dbRole || "—" }}</pre>
             </div>
-            <div class="rounded-lg border border-line bg-surface px-3 py-2">
-              <div class="text-[10px] uppercase tracking-wider text-ink-3">密码</div>
-              <pre ref="passwordEl" class="mt-0.5 select-all break-all whitespace-pre-wrap font-mono text-xs text-ink">{{ dbPassword || "—" }}</pre>
+            <div class="rounded-[14px] bg-surface-lowest px-3.5 py-2.5">
+              <div class="md-label-sm text-on-surface-variant">密码</div>
+              <pre
+                ref="passwordEl"
+                class="mt-1 select-all whitespace-pre-wrap break-all font-mono text-[12.5px] font-semibold text-on-surface"
+              >{{ dbPassword || "—" }}</pre>
             </div>
           </div>
 
-          <div v-if="failed === 'db' || failed === 'role'" class="mt-2 text-[11px] text-warn">
-            剪贴板受限，文本已选中，请按 Ctrl+C / ⌘C 复制。
+          <div
+            v-if="failed === 'db' || failed === 'role'"
+            class="mt-2.5 rounded-[12px] bg-warning-container px-3 py-1.5 text-[11.5px] font-medium text-on-warning-container"
+          >
+            剪贴板受限，文本已自动选中，请按 Ctrl+C / ⌘C 复制。
           </div>
-          <p class="mt-2 text-[11px] text-ink-3">
-            授权视图：<code class="font-mono">{{ schema }}.v_messages</code> /
-            <code class="font-mono">{{ schema }}.v_sources</code>
+          <p class="mt-2.5 text-[12px] text-on-surface-variant">
+            授权视图：<code class="font-mono text-on-surface">{{ schema }}.v_messages</code> /
+            <code class="font-mono text-on-surface">{{ schema }}.v_sources</code>
           </p>
         </div>
 
-        <div class="flex items-start gap-2 rounded-xl border border-warn/25 bg-warn/10 px-3.5 py-2.5 text-[11px] text-warn">
-          <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div
+          class="flex items-start gap-2.5 rounded-[16px] bg-warning-container px-4 py-3 text-[12px] font-medium text-on-warning-container"
+        >
+          <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            若为轮换操作，旧凭据已立即失效。关闭本窗口后，可随时在通道「API 接入」页查看地址和占位符调用示例。
+            若为轮换操作，旧凭据已立即失效。关闭本窗口后，可随时在通道「API 接入」页查看地址与占位符调用示例。
           </span>
         </div>
 
-        <div v-if="$slots.default" class="border-t border-line pt-4">
+        <div v-if="$slots.default" class="border-t border-outline-variant/50 pt-4">
           <slot />
         </div>
       </div>
 
       <!-- Footer -->
-      <div class="flex items-center justify-end border-t border-line bg-surface px-5 py-3">
-        <button type="button" class="wa-btn-primary" @click="close">
+      <div class="flex items-center justify-end border-t border-outline-variant/60 bg-surface-low px-6 py-4">
+        <button type="button" class="md-btn-filled" @click="close">
           我已妥善保存，关闭窗口
         </button>
       </div>
