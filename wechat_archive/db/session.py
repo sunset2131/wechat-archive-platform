@@ -5,7 +5,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import get_settings
@@ -41,8 +42,9 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 @contextmanager
-def session_scope() -> Iterator[Session]:
-    session = get_session_factory()()
+def session_scope(bind: Connection | None = None) -> Iterator[Session]:
+    factory = get_session_factory()
+    session = factory(bind=bind) if bind is not None else factory()
     try:
         yield session
         session.commit()
@@ -51,6 +53,32 @@ def session_scope() -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+@contextmanager
+def advisory_session(key: str) -> Iterator[Session]:
+    """Keep a PostgreSQL session lock on one checked-out connection across commits."""
+    with get_engine().connect() as connection:
+        try:
+            connection.execute(text("SELECT pg_advisory_lock(hashtextextended(:key, 0))"), {"key": key})
+            connection.commit()
+        except BaseException:
+            connection.invalidate()
+            raise
+        try:
+            with session_scope(bind=connection) as session:
+                yield session
+        finally:
+            try:
+                unlocked = connection.scalar(
+                    text("SELECT pg_advisory_unlock(hashtextextended(:key, 0))"), {"key": key}
+                )
+                if not unlocked:
+                    raise RuntimeError("advisory lock was lost")
+                connection.commit()
+            except BaseException:
+                connection.invalidate()
+                raise
 
 
 def get_db() -> Iterator[Session]:

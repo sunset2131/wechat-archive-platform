@@ -31,18 +31,18 @@ def _choose_candidate(candidates):
     if len(candidates) > 1:
         if not sys.stdin.isatty():
             return candidates[0]
-        print("[!] 检测到多个微信数据目录:")
+        print("[提示] 检测到多个微信数据目录：")
         for i, c in enumerate(candidates, 1):
             print(f"    {i}. {c}")
         print("    0. 跳过")
         try:
             while True:
-                choice = input(f"请选择 [0-{len(candidates)}]: ").strip()
+                choice = input(f"请选择序号 [0-{len(candidates)}]：").strip()
                 if choice == "0":
                     return None
                 if choice.isdigit() and 1 <= int(choice) <= len(candidates):
                     return candidates[int(choice) - 1]
-                print("    无效输入")
+                print("    输入无效，请重新选择")
         except (EOFError, KeyboardInterrupt):
             print()
             return None

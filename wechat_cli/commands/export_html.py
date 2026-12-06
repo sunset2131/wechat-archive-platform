@@ -3,6 +3,7 @@
 import click
 import os
 from datetime import datetime
+from html import escape
 from pathlib import Path
 
 from ..core.contacts import get_contact_names, get_self_username
@@ -67,13 +68,6 @@ def export_html(ctx, chat_name, output_path, start_time, end_time, limit):
         chat_ctx, names, app.display_name_fn,
         start_ts=start_ts, end_ts=end_ts, limit=limit, offset=0,
     )
-
-    # 调试输出（临时）
-    click.echo(f"[DEBUG] self_username = {self_username}")
-    click.echo(f"[DEBUG] chat_username = {chat_ctx['username']}")
-    click.echo(f"[DEBUG] 消息示例（前3条）:")
-    for line in lines[:3]:
-        click.echo(f"  {line}")
 
     if not lines:
         click.echo(f"{chat_ctx['display_name']} 无消息记录", err=True)
@@ -162,13 +156,14 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
 
     chat_type = "群聊" if is_group else "私聊"
     msg_count = len(messages)
+    title = escape(str(display_name))
 
     html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>聊天记录 - {display_name}</title>
+    <title>聊天记录 - {title}</title>
     <style>
         * {{
             margin: 0;
@@ -486,7 +481,7 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
             <div class="header-content">
                 <div class="avatar-header">{"👥" if is_group else "👤"}</div>
                 <div class="header-info">
-                    <h1>{display_name}</h1>
+                    <h1>{title}</h1>
                     <div class="meta">{chat_type} · {msg_count}条消息</div>
                 </div>
             </div>
@@ -506,7 +501,7 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
             msg_class = "recall"
             content_html = msg['content'].replace('[撤回] ', '').replace('[撤回]', '')
             # 转义 HTML 特殊字符
-            content_html = content_html.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+            content_html = escape(content_html)
             html += f'''                <div class="message {msg_class}">
                     <div class="recall-text">⚠️ {content_html or "撤回了一条消息"}</div>
                 </div>
@@ -516,7 +511,7 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
             content_html = msg['content']
 
             # 转义 HTML 特殊字符
-            content_html = content_html.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+            content_html = escape(content_html)
 
             # 头像图标
             avatar_icon = "💬" if msg['is_self'] else "👤"
@@ -525,8 +520,8 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
                     <div class="avatar {msg_class}">{avatar_icon}</div>
                     <div class="msg-content">
                         <div class="msg-meta">
-                            <div class="sender-name">{msg['sender']}</div>
-                            <div class="msg-time">{msg['time']}</div>
+                            <div class="sender-name">{escape(str(msg['sender']))}</div>
+                            <div class="msg-time">{escape(str(msg['time']))}</div>
                         </div>
                         <div class="bubble">{content_html}</div>
                     </div>
@@ -540,7 +535,7 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
             <div class="footer-content">
                 <div class="stat">
                     <span>时间范围:</span>
-                    <span>{start_time} ~ {end_time}</span>
+                    <span>{escape(str(start_time))} ~ {escape(str(end_time))}</span>
                 </div>
                 <div class="stat">
                     <span>导出时间:</span>
@@ -551,8 +546,6 @@ def _generate_html(display_name, is_group, start_time, end_time, messages):
     </div>
 
 '''
-
-    return html
 
     return html
 

@@ -6,12 +6,15 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 from wechat_archive.config import BASE_DIR, get_settings
+from wechat_archive.services.channel_db import _role_name
 
 FRESH_PREFIX = "wechat_message_test_fresh_"
-HEAD = "6d84bf6d107b"
+HEAD = "b1c7d4e8f2a0"
 EXPECTED_TABLES = {
     "accounts",
     "admin_users",
@@ -25,6 +28,9 @@ EXPECTED_TABLES = {
     "contacts",
     "conversations",
     "message_raw",
+    "media_assets",
+    "media_backfills",
+    "message_media",
     "message_sources",
     "messages",
     "notification_events",
@@ -74,6 +80,17 @@ def _upgrade(fresh_url: str) -> None:
     cfg.set_main_option("script_location", str(BASE_DIR / "migrations"))
     cfg.set_main_option("sqlalchemy.url", alembic_url.replace("%", "%%"))
     command.upgrade(cfg, "head")
+
+
+def test_role_names_are_database_scoped(fresh_db, db):
+    url = fresh_db.replace("postgresql://", "postgresql+psycopg://", 1)
+    engine = create_engine(url)
+    try:
+        with Session(engine) as other:
+            assert _role_name(db, 1) != _role_name(other, 1)
+            assert _role_name(other, 1) != _role_name(other, 2)
+    finally:
+        engine.dispose()
 
 
 def test_fresh_database_upgrade_is_repeatable(fresh_db):

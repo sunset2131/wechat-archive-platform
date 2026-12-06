@@ -63,7 +63,7 @@ def _get_pids():
     pids.sort(key=lambda item: item[1], reverse=True)
     for pid, rss_kb in pids:
         exe_path = _safe_readlink(f"/proc/{pid}/exe")
-        print(f"[+] WeChat PID={pid} ({rss_kb // 1024}MB) {exe_path}")
+        print(f"[进程] 微信 PID={pid}（占用 {rss_kb // 1024} MB）：{exe_path}")
     return pids
 
 
@@ -142,9 +142,9 @@ def extract_keys(db_dir, output_path, pid=None):
     if not db_files:
         raise RuntimeError(f"在 {db_dir} 未找到可解密的 .db 文件")
 
-    print(f"\n找到 {len(db_files)} 个数据库, {len(salt_to_dbs)} 个不同的 salt")
+    print(f"\n找到 {len(db_files)} 个数据库，包含 {len(salt_to_dbs)} 种不同盐值")
     for salt_hex, dbs in sorted(salt_to_dbs.items(), key=lambda x: len(x[1]), reverse=True):
-        print(f"  salt {salt_hex}: {', '.join(dbs)}")
+        print(f"  盐值 {salt_hex}：{', '.join(dbs)}")
 
     pids = _get_pids() if pid is None else [(pid, 0)]
 
@@ -158,28 +158,28 @@ def extract_keys(db_dir, output_path, pid=None):
         try:
             regions = _get_readable_regions(pid_val)
         except PermissionError:
-            print(f"[WARN] 无法读取 /proc/{pid_val}/maps，权限不足，跳过")
+            print(f"[警告] 无法读取 /proc/{pid_val}/maps，权限不足，已跳过")
             continue
         except (FileNotFoundError, ProcessLookupError):
-            print(f"[WARN] PID {pid_val} 已退出，跳过")
+            print(f"[警告] PID {pid_val} 已退出，已跳过")
             continue
 
         total_bytes = sum(s for _, s in regions)
         total_mb = total_bytes / 1024 / 1024
-        print(f"\n[*] 扫描 PID={pid_val} ({total_mb:.0f}MB, {len(regions)} 区域)")
+        print(f"\n[进行中] 正在扫描 PID={pid_val}（{total_mb:.0f} MB，{len(regions)} 个内存区域）")
 
         scanned_bytes = 0
         try:
             mem = open(f"/proc/{pid_val}/mem", "rb")
         except PermissionError:
-            print(f"[WARN] 无法打开 /proc/{pid_val}/mem，权限不足，跳过")
+            print(f"[警告] 无法打开 /proc/{pid_val}/mem，权限不足，已跳过")
             continue
         except (FileNotFoundError, ProcessLookupError):
-            print(f"[WARN] PID {pid_val} 已退出，跳过")
+            print(f"[警告] PID {pid_val} 已退出，已跳过")
             continue
 
         if not _is_wechat_process(pid_val):
-            print(f"[WARN] PID {pid_val} 已不是微信进程，跳过")
+            print(f"[警告] PID {pid_val} 已不是微信进程，已跳过")
             mem.close()
             continue
 
@@ -201,18 +201,18 @@ def extract_keys(db_dir, output_path, pid=None):
                     elapsed = time.time() - t0
                     progress = scanned_bytes / total_bytes * 100 if total_bytes else 100
                     print(
-                        f"  [{progress:.1f}%] {len(key_map)}/{len(salt_to_dbs)} salts matched, "
-                        f"{all_hex_matches} hex patterns, {elapsed:.1f}s"
+                        f"  [{progress:.1f}%] 已匹配 {len(key_map)}/{len(salt_to_dbs)} 个盐值，"
+                        f"发现 {all_hex_matches} 处十六进制特征，已用时 {elapsed:.1f} 秒"
                     )
         finally:
             mem.close()
 
         if not remaining_salts:
-            print(f"\n[+] 所有密钥已找到，跳过剩余进程")
+            print("\n[完成] 已找到所有密钥，跳过剩余进程")
             break
 
     elapsed = time.time() - t0
-    print(f"\n扫描完成: {elapsed:.1f}s, {len(pids)} 个进程, {all_hex_matches} hex 模式")
+    print(f"\n扫描完成：耗时 {elapsed:.1f} 秒，检查 {len(pids)} 个进程，找到 {all_hex_matches} 处十六进制模式")
 
     cross_verify_keys(db_files, salt_to_dbs, key_map, print)
     return save_results(db_files, salt_to_dbs, key_map, output_path, print)

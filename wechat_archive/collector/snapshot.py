@@ -14,10 +14,14 @@ import shutil
 import sqlite3
 import struct
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 from wechat_cli.core.crypto import PAGE_SZ, decrypt_page, full_decrypt
+
+from .workspace import snapshot_workspace
 
 WAL_MAGIC = (0x377F0682, 0x377F0683)
 WAL_HEADER_SZ = 32
@@ -48,6 +52,7 @@ class WalResult:
     verified: bool
     committed_pages: int
     warnings: list[str] = field(default_factory=list)
+    coverage_uncertain: bool = False
 
 
 @dataclass
@@ -58,12 +63,13 @@ class Snapshot:
     generation: str
     quality: str
     warnings: list[str] = field(default_factory=list)
+    coverage_uncertain: bool = False
 
     def cleanup(self) -> None:
         if self.temp_dir.exists():
             shutil.rmtree(self.temp_dir)
         if self.temp_dir.exists():
-            raise SnapshotError(f"snapshot cleanup failed: {self.temp_dir}")
+            raise SnapshotError(f"快照临时目录清理失败：{self.temp_dir}")
 
 
 def file_identity(path: Path) -> FileIdentity:
@@ -75,6 +81,14 @@ def file_identity(path: Path) -> FileIdentity:
         inode=int(getattr(st, "st_ino", 0)),
         ctime_ns=int(getattr(st, "st_ctime_ns", 0)),
     )
+
+
+def _source_identity(db: Path, wal: Path) -> tuple[FileIdentity, FileIdentity | None]:
+    identity = file_identity(db)
+    try:
+        return identity, file_identity(wal)
+    except FileNotFoundError:
+        return identity, None
 
 
 def _read_exact(file, count: int) -> bytes:
@@ -102,20 +116,20 @@ def _wal_checksum(data: bytes, s1: int = 0, s2: int = 0, big: bool = False) -> t
 
 def _validate_wal_header(header: bytes) -> tuple[int, bytes, bool]:
     if len(header) < WAL_HEADER_SZ:
-        raise SnapshotError("incomplete WAL header")
+        raise SnapshotError("WAL 文件头不完整")
     magic = struct.unpack(">I", header[0:4])[0]
     if magic not in WAL_MAGIC:
-        raise SnapshotError(f"unsupported WAL magic: {magic:#x}")
+        raise SnapshotError(f"不支持的 WAL 标识：{magic:#x}")
     page_size = struct.unpack(">I", header[8:12])[0]
     if page_size not in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536):
-        raise SnapshotError(f"invalid WAL page size: {page_size}")
+        raise SnapshotError(f"WAL 页大小无效：{page_size}")
     version = struct.unpack(">I", header[4:8])[0]
     if version != 3007000:
-        raise SnapshotError(f"unsupported WAL version: {version}")
+        raise SnapshotError(f"不支持的 WAL 版本：{version}")
     big = bool(magic & 1)
     s1, s2 = _wal_checksum(header[:24], 0, 0, big)
     if struct.pack(">II", s1, s2) != header[24:32]:
-        raise SnapshotError("WAL header checksum mismatch")
+        raise SnapshotError("WAL 文件头校验失败")
     return page_size, header[16:24], big
 
 
@@ -159,18 +173,18 @@ def apply_wal(
     if file_size == 0:
         return WalResult(False, True, 0)
     if file_size < WAL_HEADER_SZ:
-        raise SnapshotError("incomplete WAL header")
+        raise SnapshotError("WAL 文件头不完整")
 
     wf = open(wal_path, "rb")
     try:
         header = _read_exact(wf, WAL_HEADER_SZ)
         page_size, wal_salts, big = _validate_wal_header(header)
         if encrypted and enc_key is None:
-            raise SnapshotError("encrypted WAL requires a key")
+            raise SnapshotError("加密的 WAL 文件需要数据库密钥")
         if encrypted and page_size != PAGE_SZ:
-            raise SnapshotError(f"unsupported encrypted WAL page size: {page_size}")
+            raise SnapshotError(f"不支持的加密 WAL 页大小：{page_size}")
         if _db_page_size(db_path) != page_size:
-            raise SnapshotError("WAL page size does not match database page size")
+            raise SnapshotError("WAL 页大小与数据库页大小不一致")
 
         frame_size = WAL_FRAME_HEADER_SZ + page_size
         checksum_state = _wal_checksum(header[:24], 0, 0, big)
@@ -191,7 +205,7 @@ def apply_wal(
             if fh[8:16] != wal_salts:
                 break
             if pgno <= 0 or pgno > MAX_PAGE:
-                raise SnapshotError(f"invalid WAL page number: {pgno}")
+                raise SnapshotError(f"WAL 页号无效：{pgno}")
 
             valid = False
             if checksum_known:
@@ -212,8 +226,7 @@ def apply_wal(
                 if not valid:
                     checksum_known = False
                     warnings.append(
-                        "WAL frame checksum could not be verified; "
-                        "only the last verified commit is trusted"
+                        "WAL 数据帧校验失败，仅采用最近一次校验通过的提交"
                     )
 
             offset += frame_size
@@ -225,18 +238,18 @@ def apply_wal(
                     verified_commit_pages = db_size
 
         if last_commit_offset is None:
-            warnings.append("WAL has no committed frames")
-            return WalResult(False, checksum_known, 0, warnings)
+            warnings.append("WAL 中没有已提交的数据帧")
+            return WalResult(False, checksum_known, 0, warnings, not checksum_known)
 
         if verified_commit_offset is None and not allow_unverified:
-            warnings.append("WAL has no checksum-verified commit; cursor must freeze")
-            return WalResult(False, False, 0, warnings)
+            warnings.append("WAL 中没有校验通过的提交，采集游标必须保持不变")
+            return WalResult(False, False, 0, warnings, True)
 
         target_offset = verified_commit_offset or last_commit_offset
         target_pages = verified_commit_pages or last_commit_pages
         verified = verified_commit_offset is not None
         if not verified:
-            warnings.append("applying unverified WAL commit because allow_unverified=True")
+            warnings.append("已按设置应用未校验的 WAL 提交")
 
         df = open(db_path, "r+b")
         try:
@@ -246,7 +259,7 @@ def apply_wal(
                 fh = _read_exact(wf, WAL_FRAME_HEADER_SZ)
                 page = _read_exact(wf, page_size)
                 if len(fh) < WAL_FRAME_HEADER_SZ or len(page) < page_size:
-                    raise SnapshotError("WAL truncated while applying")
+                    raise SnapshotError("应用 WAL 时文件被截断")
                 pgno = struct.unpack(">I", fh[:4])[0]
                 if encrypted:
                     page = decrypt_page(enc_key, page, pgno)
@@ -260,12 +273,12 @@ def apply_wal(
         page_count = _db_page_count(db_path)
         if page_count != target_pages:
             raise SnapshotError(
-                f"snapshot page count {page_count} != committed size {target_pages}"
+                f"快照页数 {page_count} 与 WAL 提交记录的页数 {target_pages} 不一致"
             )
         quick = _db_quick_check(db_path)
         if quick != "ok":
-            raise SnapshotError(f"snapshot quick_check failed: {quick}")
-        return WalResult(True, verified, target_pages, warnings)
+            raise SnapshotError(f"快照完整性检查失败：{quick}")
+        return WalResult(True, verified, target_pages, warnings, not checksum_known)
     finally:
         wf.close()
 
@@ -281,27 +294,37 @@ class Snapshotter:
         encrypted: bool = True,
         copy_retries: int = 3,
         allow_unverified_wal: bool = False,
+        reuse_unchanged: bool = False,
     ) -> None:
         self.source_root = Path(source_root) if source_root else None
         self.temp_root = Path(temp_root) if temp_root else None
         self.encrypted = encrypted
         self.copy_retries = copy_retries
         self.allow_unverified_wal = allow_unverified_wal
+        self.reuse_unchanged = reuse_unchanged
         self._snapshots: list[Snapshot] = []
+        self._reusable: dict[Path, tuple[tuple, Snapshot]] = {}
+        self._workspace = None
 
     def create(self, rel_key: str, db_path: Path, enc_key: bytes | None = None) -> Snapshot:
-        source = Path(db_path)
+        source = Path(db_path).absolute()
         if not source.exists():
-            raise SnapshotError(f"source database not found: {source}")
+            raise SnapshotError(f"未找到源数据库：{source}")
+        source_wal = source.with_name(source.name + "-wal")
+        key_hash = sha256(enc_key).digest() if enc_key is not None else None
+        cached = self._reusable.get(source)
+        if cached is not None:
+            fingerprint = (*_source_identity(source, source_wal), key_hash)
+            if cached[0] == fingerprint and cached[1].db_path.is_file():
+                return cached[1]
         temp_dir = Path(tempfile.mkdtemp(prefix="wechat_archive_snapshot_", dir=self.temp_root))
         copy_db = temp_dir / "snapshot.db"
         copy_wal = temp_dir / "snapshot.db-wal"
         warnings: list[str] = []
+        wal_result = WalResult(False, True, 0)
 
         try:
-            identity = self._copy_with_retry(
-                source, source.with_name(source.name + "-wal"), copy_db, copy_wal
-            )
+            identity, wal_identity = self._copy_with_retry(source, source_wal, copy_db, copy_wal)
             wal_input = None
             if copy_wal.exists():
                 wal_input = temp_dir / "wal.input"
@@ -309,33 +332,36 @@ class Snapshotter:
 
             if self.encrypted:
                 if enc_key is None:
-                    raise SnapshotError(f"missing key for {rel_key}")
+                    raise SnapshotError(f"数据库分片缺少密钥：{rel_key}")
                 decrypted = temp_dir / "decrypted.db"
                 full_decrypt(str(copy_db), str(decrypted), enc_key)
+                copy_db.unlink()
                 copy_db = decrypted
                 if wal_input is not None:
-                    result = apply_wal(
+                    wal_result = apply_wal(
                         wal_input,
                         decrypted,
                         enc_key,
                         encrypted=True,
                         allow_unverified=self.allow_unverified_wal,
                     )
-                    warnings.extend(result.warnings)
             else:
                 if wal_input is not None:
-                    result = apply_wal(
+                    wal_result = apply_wal(
                         wal_input,
                         copy_db,
                         None,
                         encrypted=False,
                         allow_unverified=self.allow_unverified_wal,
                     )
-                    warnings.extend(result.warnings)
 
-            quick = _db_quick_check(copy_db)
-            if quick != "ok":
-                raise SnapshotError(f"snapshot quick_check failed: {quick}")
+            warnings.extend(wal_result.warnings)
+            if wal_input is not None:
+                wal_input.unlink()
+            if not wal_result.applied:
+                quick = _db_quick_check(copy_db)
+                if quick != "ok":
+                    raise SnapshotError(f"快照完整性检查失败：{quick}")
 
             snapshot = Snapshot(
                 rel_key=rel_key,
@@ -343,16 +369,22 @@ class Snapshotter:
                 temp_dir=temp_dir,
                 generation=identity.stable,
                 quality="partial",
-                warnings=warnings + ["copy snapshot is partial; VSS not configured"],
+                warnings=warnings + ["当前使用文件拷贝快照，未启用 VSS 一致性快照"],
+                coverage_uncertain=wal_result.coverage_uncertain,
             )
-            self._snapshots.append(snapshot)
+            if self.reuse_unchanged and not snapshot.coverage_uncertain:
+                if cached is not None:
+                    cached[1].cleanup()
+                self._reusable[source] = ((identity, wal_identity, key_hash), snapshot)
+            else:
+                self._snapshots.append(snapshot)
             return snapshot
         except Exception as exc:
             try:
                 shutil.rmtree(temp_dir)
             except Exception as cleanup_exc:
                 raise SnapshotError(
-                    f"{exc}; snapshot cleanup failed: {cleanup_exc}"
+                    f"{exc}；快照临时目录清理失败：{cleanup_exc}"
                 ) from exc
             raise
 
@@ -362,24 +394,22 @@ class Snapshotter:
         source_wal: Path,
         copy_db: Path,
         copy_wal: Path,
-    ) -> FileIdentity:
+    ) -> tuple[FileIdentity, FileIdentity | None]:
         last_identity = None
         for _ in range(self.copy_retries):
-            before = file_identity(source_db)
-            before_wal = file_identity(source_wal) if source_wal.exists() else None
+            before, before_wal = _source_identity(source_db, source_wal)
             shutil.copy2(source_db, copy_db)
             if source_wal.exists():
                 shutil.copy2(source_wal, copy_wal)
             elif copy_wal.exists():
                 copy_wal.unlink()
-            after = file_identity(source_db)
-            after_wal = file_identity(source_wal) if source_wal.exists() else None
+            after, after_wal = _source_identity(source_db, source_wal)
             if before == after and before_wal == after_wal:
-                return after
+                return after, after_wal
             last_identity = after
         raise SnapshotError(
-            f"source changed during snapshot copy: "
-            f"{last_identity.stable if last_identity else 'unknown'}"
+            f"创建快照期间源数据库发生变化："
+            f"{last_identity.stable if last_identity else '未知'}"
         )
 
     def cleanup(self) -> None:
@@ -391,17 +421,34 @@ class Snapshotter:
                 errors.append(str(exc))
         self._snapshots.clear()
         if errors:
-            raise SnapshotError("; ".join(errors))
+            raise SnapshotError("；".join(errors))
 
     def __enter__(self) -> "Snapshotter":
+        if self.temp_root is None:
+            self._workspace = snapshot_workspace()
+            self.temp_root = self._workspace.__enter__()
         return self
+
+    @contextmanager
+    def run_scope(self):
+        try:
+            yield self
+        finally:
+            self.cleanup()
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
+            self._snapshots.extend(snapshot for _, snapshot in self._reusable.values())
+            self._reusable.clear()
             self.cleanup()
         except SnapshotError as cleanup_exc:
             if exc_type is None:
                 raise
             raise SnapshotError(
-                f"snapshot operation failed and cleanup also failed: {cleanup_exc}"
+                f"快照操作和后续清理均失败：{cleanup_exc}"
             ) from exc
+        finally:
+            if self._workspace is not None:
+                self._workspace.__exit__(exc_type, exc, tb)
+                self._workspace = None
+                self.temp_root = None

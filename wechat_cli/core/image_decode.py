@@ -22,7 +22,7 @@ def decode_dat_file(dat_path, output_path=None, debug=False):
     """
     if not os.path.exists(dat_path):
         if debug:
-            print(f"      [decode] 文件不存在: {dat_path}")
+            print(f"      [图片解码] 文件不存在：{dat_path}")
         return None
 
     try:
@@ -30,12 +30,12 @@ def decode_dat_file(dat_path, output_path=None, debug=False):
             data = f.read()
 
         if debug:
-            print(f"      [decode] 暴力破解: 文件大小={len(data)} bytes")
-            print(f"      [decode] 暴力破解: 前10字节(hex): {data[:10].hex()}")
+            print(f"      [图片解码] 正在尝试所有异或密钥，文件大小={len(data)} 字节")
+            print(f"      [图片解码] 文件前 10 字节（十六进制）：{data[:10].hex()}")
 
         if len(data) < 10:
             if debug:
-                print(f"      [decode] 暴力破解: 文件太小")
+                print("      [图片解码] 文件过小，无法解码")
             return None
 
         # 尝试不同的 XOR 密钥
@@ -57,7 +57,7 @@ def decode_dat_file(dat_path, output_path=None, debug=False):
                     f.write(decoded_data)
 
                 if debug:
-                    print(f"      [decode] 暴力破解成功! XOR密钥=0x{xor_key:02X}")
+                    print(f"      [图片解码] 异或解码成功，密钥=0x{xor_key:02X}")
                 return output_path
 
             # 检查是否是 PNG 头（需要解码前4个字节）
@@ -73,17 +73,17 @@ def decode_dat_file(dat_path, output_path=None, debug=False):
                         f.write(decoded_data)
 
                     if debug:
-                        print(f"      [decode] 暴力破解PNG成功! XOR密钥=0x{xor_key:02X}")
+                        print(f"      [图片解码] PNG 异或解码成功，密钥=0x{xor_key:02X}")
                     return output_path
 
         # 没找到正确的 XOR 密钥
         if debug:
-            print(f"      [decode] 暴力破解失败: 所有256个密钥都不匹配")
+            print("      [图片解码] 尝试全部 256 个异或密钥后仍未匹配")
         return None
 
     except Exception as e:
         if debug:
-            print(f"      [decode] 暴力破解异常: {e}")
+            print(f"      [图片解码] 尝试全部异或密钥时发生异常：{e}")
         return None
 
 
@@ -95,7 +95,7 @@ def decode_dat_file_fast(dat_path, output_path=None, debug=False):
     """
     if not os.path.exists(dat_path):
         if debug:
-            print(f"      [decode] 文件不存在: {dat_path}")
+            print(f"      [图片解码] 文件不存在：{dat_path}")
         return None
 
     # 常见 XOR 密钥列表
@@ -106,12 +106,12 @@ def decode_dat_file_fast(dat_path, output_path=None, debug=False):
             data = f.read()
 
         if debug:
-            print(f"      [decode] 文件大小: {len(data)} bytes")
-            print(f"      [decode] 前10字节(hex): {data[:10].hex()}")
+            print(f"      [图片解码] 文件大小：{len(data)} 字节")
+            print(f"      [图片解码] 文件前 10 字节（十六进制）：{data[:10].hex()}")
 
         if len(data) < 10:
             if debug:
-                print(f"      [decode] 文件太小")
+                print("      [图片解码] 文件过小，无法解码")
             return None
 
         for xor_key in COMMON_KEYS:
@@ -127,17 +127,17 @@ def decode_dat_file_fast(dat_path, output_path=None, debug=False):
                     f.write(decoded_data)
 
                 if debug:
-                    print(f"      [decode] 成功! XOR密钥=0x{xor_key:02X}")
+                    print(f"      [图片解码] 解码成功，密钥=0x{xor_key:02X}")
                 return output_path
 
         # 如果常见密钥都不行，用暴力破解
         if debug:
-            print(f"      [decode] 常见密钥失败，尝试暴力破解...")
+            print("      [图片解码] 常用密钥均未匹配，继续尝试其他密钥……")
         return decode_dat_file(dat_path, output_path, debug=debug)
 
     except Exception as e:
         if debug:
-            print(f"      [decode] 异常: {e}")
+            print(f"      [图片解码] 解码异常：{e}")
         return None
 
 

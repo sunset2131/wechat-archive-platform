@@ -7,9 +7,19 @@ from zoneinfo import ZoneInfo
 
 from datetime import datetime
 
-from wechat_archive.archive.service import AccountPaths, snapshot_sources
+from wechat_archive.archive.service import AccountPaths, discover_account_paths, snapshot_sources
 from wechat_archive.collector.snapshot import Snapshotter
 from wechat_archive.worker.scheduler import _in_window
+
+
+def test_discover_accounts_uses_configured_home(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text(json.dumps({"db_dir": str(tmp_path / "account" / "db_storage")}))
+    (tmp_path / "all_keys.json").write_text("{}")
+    monkeypatch.setattr(
+        "wechat_archive.archive.service.get_settings",
+        lambda: SimpleNamespace(wechat_cli_home=tmp_path),
+    )
+    assert [account.wxid for account in discover_account_paths()] == ["account"]
 
 
 def test_missing_key_and_missing_file_are_reported(tmp_path):

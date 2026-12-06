@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
+from ipaddress import IPv6Address
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -53,6 +57,15 @@ class Settings(BaseSettings):
     channel_bind_host: str = Field(
         default="127.0.0.1", validation_alias="ARCHIVE_CHANNEL_BIND_HOST"
     )
+    channel_public_url: str | None = Field(
+        default=None, validation_alias="ARCHIVE_CHANNEL_PUBLIC_URL"
+    )
+    channel_public_host: str | None = Field(
+        default=None, validation_alias="ARCHIVE_CHANNEL_PUBLIC_HOST"
+    )
+    channel_public_scheme: Literal["http", "https"] = Field(
+        default="http", validation_alias="ARCHIVE_CHANNEL_PUBLIC_SCHEME"
+    )
     cookie_secure: bool = Field(
         default=False, validation_alias="ARCHIVE_COOKIE_SECURE"
     )
@@ -70,6 +83,16 @@ class Settings(BaseSettings):
     log_dir: Path = Field(
         default_factory=lambda: BASE_DIR / "logs",
         validation_alias="ARCHIVE_LOG_DIR",
+    )
+    media_dir: Path = Field(
+        default_factory=lambda: _default_media_dir(),
+        validation_alias="ARCHIVE_MEDIA_DIR",
+    )
+    max_image_bytes: int = Field(
+        default=50 * 1024 * 1024,
+        ge=1 * 1024 * 1024,
+        le=500 * 1024 * 1024,
+        validation_alias="ARCHIVE_MAX_IMAGE_BYTES",
     )
 
     @field_validator("database_url", "test_database_url")
@@ -101,9 +124,56 @@ class Settings(BaseSettings):
             raise ValueError("ARCHIVE_ADMIN_PASSWORD is too weak")
         return value
 
+    @field_validator("channel_public_url")
+    @classmethod
+    def _validate_channel_public_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        candidate = value.strip().rstrip("/")
+        parsed = urlsplit(candidate)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or any(char.isspace() or char == "\\" for char in candidate)
+        ):
+            raise ValueError("ARCHIVE_CHANNEL_PUBLIC_URL must be an http(s) URL")
+        if parsed.port == 0:
+            raise ValueError("ARCHIVE_CHANNEL_PUBLIC_URL must use a positive port")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError(
+                "ARCHIVE_CHANNEL_PUBLIC_URL must not contain credentials, query or fragment"
+            )
+        return candidate
+
+    @field_validator("channel_public_host")
+    @classmethod
+    def _validate_channel_public_host(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        candidate = value.strip()
+        if ":" in candidate:
+            host = candidate[1:-1] if candidate.startswith("[") and candidate.endswith("]") else candidate
+            if "%" not in host:
+                try:
+                    return str(IPv6Address(host)) if host == candidate else f"[{IPv6Address(host)}]"
+                except ValueError:
+                    pass
+        elif re.fullmatch(r"[A-Za-z0-9.-]+", candidate) and candidate.strip("."):
+            return candidate
+        raise ValueError("ARCHIVE_CHANNEL_PUBLIC_HOST must be a bare host name or IP")
+
     @field_validator("wechat_cli_home", "log_dir", mode="before")
     @classmethod
-    def _expand_path(cls, value: str | os.PathLike[str]) -> Path:
+    def _expand_path(cls, value: str | os.PathLike[str], info: ValidationInfo) -> Path:
+        if info.field_name == "wechat_cli_home" and (
+            not str(value).strip() or str(value) == r"C:\Users\<you>\.wechat-cli"
+        ):
+            return Path.home() / ".wechat-cli"
+        return Path(os.path.expandvars(os.path.expanduser(str(value)))).resolve()
+
+    @field_validator("media_dir", mode="before")
+    @classmethod
+    def _expand_media_path(cls, value: str | os.PathLike[str]) -> Path:
         return Path(os.path.expandvars(os.path.expanduser(str(value)))).resolve()
 
     @model_validator(mode="after")
@@ -132,3 +202,10 @@ def get_settings() -> Settings:
 
 def reset_settings_cache() -> None:
     get_settings.cache_clear()
+
+
+def _default_media_dir() -> Path:
+    local_data = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+    if local_data:
+        return Path(local_data) / "WeChatArchive" / "media"
+    return Path.home() / ".local" / "share" / "wechat-archive" / "media"

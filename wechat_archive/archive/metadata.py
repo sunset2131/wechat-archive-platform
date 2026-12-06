@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from wechat_cli.core.messages import decompress_content
@@ -100,13 +100,21 @@ def sync_metadata(
         session_rows = []
 
     now = datetime.now(timezone.utc)
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"wechat-archive-metadata:{account_id}"},
+    )
+    contacts = {
+        item.username: item
+        for item in db.scalars(select(Contact).where(Contact.account_id == account_id))
+    } if contact_source_ok else {}
+    conversations = {
+        item.username: item
+        for item in db.scalars(select(Conversation).where(Conversation.account_id == account_id))
+    } if session_source_ok else {}
     seen_contacts: set[str] = set()
     for username, info in contact_names.items():
-        contact = db.scalar(
-            select(Contact).where(
-                Contact.account_id == account_id, Contact.username == username
-            )
-        )
+        contact = contacts.get(username)
         if contact is None:
             contact = Contact(account_id=account_id, username=username)
             db.add(contact)
@@ -123,15 +131,11 @@ def sync_metadata(
         if not username:
             continue
         info = contact_names.get(username)
-        conversation = db.scalar(
-            select(Conversation).where(
-                Conversation.account_id == account_id,
-                Conversation.username == username,
-            )
-        )
+        conversation = conversations.get(username)
         if conversation is None:
             conversation = Conversation(account_id=account_id, username=username)
             db.add(conversation)
+            conversations[username] = conversation
         if info:
             display_name = info["display_name"]
         elif conversation.display_name:
@@ -157,18 +161,12 @@ def sync_metadata(
         conversation.missing_at = None
         seen_conversations.add(username)
 
-    if contact_source_ok:
-        for contact in db.scalars(
-            select(Contact).where(Contact.account_id == account_id)
-        ):
-            if contact.username not in seen_contacts:
-                contact.missing_at = now
-    if session_source_ok:
-        for conversation in db.scalars(
-            select(Conversation).where(Conversation.account_id == account_id)
-        ):
-            if conversation.username not in seen_conversations:
-                conversation.missing_at = now
+    for username, contact in contacts.items():
+        if username not in seen_contacts and contact.missing_at is None:
+            contact.missing_at = now
+    for username, conversation in conversations.items():
+        if username not in seen_conversations and conversation.missing_at is None:
+            conversation.missing_at = now
 
     db.flush()
     return MetadataStats(

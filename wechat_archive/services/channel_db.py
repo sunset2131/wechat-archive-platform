@@ -5,15 +5,15 @@ from __future__ import annotations
 import secrets
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from hashlib import sha256
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..db.models import Channel, ChannelDbRole
-from ..security import decrypt_secret, encrypt_secret
-from ..logging import get_logger
-
-logger = get_logger(__name__)
+from ..db.session import advisory_session
+from ..security import encrypt_secret
 
 
 def _ident(value: str) -> str:
@@ -24,26 +24,19 @@ def _literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _role_names(channel_id: int) -> tuple[str, str]:
-    return f"wa_channel_{channel_id}", f"channel_{channel_id}"
+def _role_name(db: Session, channel_id: int) -> str:
+    database = db.scalar(text("SELECT current_database()"))
+    namespace = sha256(database.encode("utf-8")).hexdigest()[:20]
+    return f"wa_{namespace}_channel_{channel_id}"
 
 
 @contextmanager
 def channel_db_lock(db: Session, channel_id: int):
     """Serialize role/whitelist/password changes across transactions."""
-    key = db.execute(
-        text("SELECT hashtextextended(:key, 0)"),
-        {"key": f"wechat-channel-db:{channel_id}"},
-    ).scalar()
-    db.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
-    try:
-        yield
-    finally:
-        try:
-            db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
-            db.commit()
-        except Exception:
-            db.rollback()
+    # Release the read-only authentication transaction before taking another pool slot.
+    db.rollback()
+    with advisory_session(f"wechat-channel-db:{channel_id}") as locked_db:
+        yield locked_db
 
 
 def _create_views(db: Session, channel_id: int, schema: str) -> None:
@@ -97,50 +90,69 @@ def _create_views(db: Session, channel_id: int, schema: str) -> None:
             """
         )
     )
+    db.execute(
+        text(
+            f"""
+            CREATE OR REPLACE VIEW {quoted_schema}.v_message_media AS
+            SELECT
+                cs.channel_id,
+                m.conversation_id,
+                m.id AS message_id,
+                mm.id AS media_id,
+                mm.variant,
+                mm.status,
+                mm.error_summary,
+                mm.recovery_hint,
+                ma.mime_type,
+                ma.size_bytes,
+                ma.width,
+                ma.height,
+                ma.sha256,
+                ma.relative_path
+            FROM public.message_media mm
+            JOIN public.messages m ON m.id = mm.message_id
+            JOIN public.channel_sources cs
+              ON cs.conversation_id = m.conversation_id AND cs.account_id = m.account_id
+            LEFT JOIN public.media_assets ma ON ma.id = mm.asset_id
+            WHERE cs.channel_id = {int(channel_id)}
+            """
+        )
+    )
 
 
-def create_channel_db(db: Session, channel: Channel) -> tuple[str, str]:
-    role_name, schema = _role_names(channel.id)
-    password = secrets.token_urlsafe(24)
+def _create_role(db: Session, role_name: str, schema: str, password: str) -> None:
     role = _ident(role_name)
     schema_ident = _ident(schema)
     db.execute(
         text(
-            f"""
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {_literal(role_name)}) THEN
-                    CREATE ROLE {role} LOGIN PASSWORD {_literal(password)}
-                        NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-                END IF;
-            END
-            $$
-            """
+            f"CREATE ROLE {role} LOGIN PASSWORD {_literal(password)} "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT"
         )
     )
-    db.execute(text(f"ALTER ROLE {role} PASSWORD {_literal(password)}"))
-    _create_views(db, channel.id, schema)
     db.execute(text(f"REVOKE ALL ON SCHEMA public FROM {role}"))
     db.execute(text(f"GRANT USAGE ON SCHEMA {schema_ident} TO {role}"))
     db.execute(
         text(
-            f"GRANT SELECT ON {schema_ident}.v_sources, {schema_ident}.v_messages TO {role}"
+            f"GRANT SELECT ON {schema_ident}.v_sources, {schema_ident}.v_messages, "
+            f"{schema_ident}.v_message_media TO {role}"
         )
     )
-    record = db.get(ChannelDbRole, channel.id)
-    if record is None:
-        record = ChannelDbRole(
+
+
+def create_channel_db(db: Session, channel: Channel) -> tuple[str, str]:
+    role_name = _role_name(db, channel.id)
+    schema = f"channel_{channel.id}"
+    password = secrets.token_urlsafe(24)
+    _create_views(db, channel.id, schema)
+    _create_role(db, role_name, schema, password)
+    db.add(
+        ChannelDbRole(
             channel_id=channel.id,
             role_name=role_name,
             schema_name=schema,
             password_encrypted=encrypt_secret(password),
         )
-        db.add(record)
-    else:
-        record.role_name = role_name
-        record.schema_name = schema
-        record.password_encrypted = encrypt_secret(password)
-        record.rotated_at = None
+    )
     db.flush()
     return role_name, password
 
@@ -150,68 +162,84 @@ def rotate_channel_db(db: Session, channel: Channel) -> tuple[str, str]:
     if record is None:
         return create_channel_db(db, channel)
     password = secrets.token_urlsafe(24)
-    db.execute(text(f"ALTER ROLE {_ident(record.role_name)} NOLOGIN"))
-    db.commit()
-    _stop_role_sessions(db, record.role_name)
-    try:
-        db.execute(
-            text(f"ALTER ROLE {_ident(record.role_name)} PASSWORD {_literal(password)}")
-        )
-        record = db.get(ChannelDbRole, channel.id)
+    role_name = _role_name(db, channel.id)
+    if record.role_name != role_name:
+        # A legacy role may also be used in another database on this server.
+        # Remove its grants here and replace the login without rewriting that role.
+        old_name = record.role_name
+        schema = _ident(record.schema_name)
+        old_role = _ident(old_name)
+        _create_role(db, role_name, record.schema_name, password)
+        db.execute(text(f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {old_role}"))
+        db.execute(text(f"REVOKE ALL ON SCHEMA {schema} FROM {old_role}"))
+        record.role_name = role_name
         record.password_encrypted = encrypt_secret(password)
-        from datetime import datetime, timezone
-
         record.rotated_at = datetime.now(timezone.utc)
         db.commit()
-    finally:
-        db.execute(text(f"ALTER ROLE {_ident(record.role_name)} LOGIN"))
-        db.commit()
+        _stop_role_sessions(db, old_name, local_only=True)
+        return role_name, password
+
+    with pause_channel_db_access(db, channel.id):
+        db.execute(
+            text(f"ALTER ROLE {_ident(role_name)} PASSWORD {_literal(password)}")
+        )
+        record.password_encrypted = encrypt_secret(password)
+        record.rotated_at = datetime.now(timezone.utc)
     return record.role_name, password
 
 
-def _terminate_role(db: Session, role_name: str) -> None:
-    db.execute(
-        text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE usename = :role AND pid <> pg_backend_pid()"
-        ),
-        {"role": role_name},
+def _stop_role_sessions(db: Session, role_name: str, *, local_only: bool = False) -> None:
+    matching = (
+        " FROM pg_stat_activity WHERE usename = :role AND pid <> pg_backend_pid()"
+        " AND (NOT :local_only OR datname = current_database())"
+        " AND backend_start <= COALESCE(:cutoff, CAST('infinity' AS timestamptz))"
     )
-
-
-def _stop_role_sessions(db: Session, role_name: str) -> None:
+    cutoff = db.scalar(text("SELECT clock_timestamp()")) if local_only else None
+    params = {"role": role_name, "local_only": local_only, "cutoff": cutoff}
     for _ in range(20):
-        _terminate_role(db, role_name)
+        db.execute(text("SELECT pg_terminate_backend(pid)" + matching), params)
         db.commit()
-        remaining = db.execute(
-            text(
-                "SELECT count(*) FROM pg_stat_activity "
-                "WHERE usename = :role AND pid <> pg_backend_pid()"
-            ),
-            {"role": role_name},
-        ).scalar()
+        remaining = db.scalar(text("SELECT count(*)" + matching), params)
         if not remaining:
             return
         time.sleep(0.1)
     raise RuntimeError(f"role {role_name} still has active sessions")
 
 
-def lock_channel_db_access(db: Session, channel_id: int) -> ChannelDbRole | None:
+@contextmanager
+def pause_channel_db_access(db: Session, channel_id: int):
     record = db.get(ChannelDbRole, channel_id)
     if record is None:
-        return None
-    # NOLOGIN must be committed before terminating sessions so no new
-    # connection can slip in between the two steps.
-    db.execute(text(f"ALTER ROLE {_ident(record.role_name)} NOLOGIN"))
+        yield
+        return
+    name = record.role_name
+    role = _ident(name)
+    if name != _role_name(db, channel_id):
+        # Restrict only the current database when operating on legacy roles.
+        schema = _ident(record.schema_name)
+        disable = f"REVOKE USAGE ON SCHEMA {schema} FROM {role}"
+        enable = f"GRANT USAGE ON SCHEMA {schema} TO {role}"
+        local_only = True
+    else:
+        disable = f"ALTER ROLE {role} NOLOGIN"
+        enable = f"ALTER ROLE {role} LOGIN"
+        local_only = False
+    db.execute(text(disable))
     db.commit()
-    _stop_role_sessions(db, record.role_name)
-    return record
-
-
-def unlock_channel_db_access(db: Session, channel_id: int) -> None:
-    record = db.get(ChannelDbRole, channel_id)
-    if record is not None:
-        db.execute(text(f"ALTER ROLE {_ident(record.role_name)} LOGIN"))
+    try:
+        _stop_role_sessions(db, name, local_only=local_only)
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        # Delete drops the role or schema as part of the guarded update.
+        if db.get(ChannelDbRole, channel_id, populate_existing=True) is not None:
+            if local_only:
+                _stop_role_sessions(db, name, local_only=True)
+            db.execute(text(enable))
+            db.commit()
 
 
 def drop_channel_db(db: Session, channel: Channel) -> None:
@@ -220,8 +248,6 @@ def drop_channel_db(db: Session, channel: Channel) -> None:
         return
     role = _ident(record.role_name)
     schema = _ident(record.schema_name)
-    db.execute(text(f"ALTER ROLE {role} NOLOGIN"))
-    db.commit()
-    _stop_role_sessions(db, record.role_name)
     db.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-    db.execute(text(f"DROP ROLE IF EXISTS {role}"))
+    if record.role_name == _role_name(db, channel.id):
+        db.execute(text(f"DROP ROLE IF EXISTS {role}"))

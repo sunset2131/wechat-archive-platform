@@ -57,7 +57,7 @@ def history(ctx, chat_name, limit, offset, start_time, end_time, fmt, msg_type, 
         chat_ctx, names, app.display_name_fn,
         start_ts=start_ts, end_ts=end_ts, limit=limit, offset=offset,
         msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
-        structured=(fmt == 'json'),
+        structured=(fmt == 'json' or media), decoded_image_dir=getattr(app, 'decoded_image_dir', None),
     )
 
     if fmt == 'json':
@@ -86,6 +86,19 @@ def history(ctx, chat_name, limit, offset, start_time, end_time, fmt, msg_type, 
         if failures:
             header += "\n查询失败: " + "；".join(failures)
         if lines:
-            output(header + ":\n\n" + "\n".join(lines), 'text')
+            text_lines = []
+            for item in lines:
+                if isinstance(item, dict):
+                    text_lines.append(item['text'])
+                    for image in item.get('media', []):
+                        if image.get('status') == 'available' and image.get('path'):
+                            text_lines.append(f"  图片: {image['path']}")
+                        else:
+                            status = image.get('status', 'unknown')
+                            detail = image.get('error') or image.get('recovery_hint') or ''
+                            text_lines.append(f"  图片状态: {status}" + (f"（{detail}）" if detail else ""))
+                else:
+                    text_lines.append(item)
+            output(header + ":\n\n" + "\n".join(text_lines), 'text')
         else:
             output(f"{chat_ctx['display_name']} 无消息记录", 'text')

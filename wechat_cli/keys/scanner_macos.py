@@ -82,8 +82,8 @@ def _resign_wechat():
     if wechat_app is None:
         return False, "未找到 WeChat.app（已搜索 /Applications 和 ~/Applications）"
 
-    print(f"\n[*] 检测到 task_for_pid 权限不足，正在对微信重新签名...")
-    print(f"    目标: {wechat_app}")
+    print("\n[进行中] task_for_pid 权限不足，正在为微信重新签名……")
+    print(f"    目标：{wechat_app}")
 
     # 提取并合并 entitlements
     try:
@@ -108,9 +108,9 @@ def _resign_wechat():
     if result.returncode != 0:
         return False, f"codesign 失败: {result.stderr.strip()}"
 
-    print("[+] 签名完成（已保留微信原有权限，仅添加调试访问权限）。")
-    print("[+] 请重新启动微信后再执行 init。")
-    print("[!] 注意：如果微信自动更新，可能需要重新签名。")
+    print("[成功] 签名完成（已保留微信原有权限，仅添加调试访问权限）。")
+    print("[提示] 请重新启动微信后再执行 init。")
+    print("[注意] 如果微信自动更新，可能需要重新签名。")
     return True, None
 
 
@@ -138,8 +138,8 @@ def extract_keys(db_dir, output_path, pid=None):
     if not os.path.isdir(work_dir):
         raise RuntimeError(f"微信数据目录不存在: {work_dir}")
 
-    print(f"[+] 使用 C 二进制提取密钥: {binary}")
-    print(f"[+] 工作目录: {work_dir}")
+    print(f"[进行中] 使用 C 语言程序提取密钥：{binary}")
+    print(f"[信息] 工作目录：{work_dir}")
 
     try:
         result = subprocess.run(
@@ -166,8 +166,8 @@ def extract_keys(db_dir, output_path, pid=None):
     # 检测 task_for_pid 失败 → 尝试 re-sign
     combined_output = (result.stdout or "") + (result.stderr or "")
     if "task_for_pid" in combined_output:
-        print("\n[!] task_for_pid 失败：macOS 安全策略阻止了进程内存访问。")
-        print("[!] 需要对微信重新签名以允许调试访问（不影响微信正常功能）。")
+        print("\n[警告] task_for_pid 失败：macOS 安全策略阻止访问进程内存。")
+        print("[提示] 需要为微信重新签名以允许调试访问（不影响微信正常功能）。")
 
         ok, err = _resign_wechat()
         if ok:
@@ -218,5 +218,5 @@ def extract_keys(db_dir, output_path, pid=None):
         if isinstance(info, dict) and "enc_key" in info and "salt" in info:
             key_map[info["salt"]] = info["enc_key"]
 
-    print(f"\n[+] 提取到 {len(key_map)} 个密钥，保存到: {output_path}")
+    print(f"\n[成功] 已提取 {len(key_map)} 个密钥，保存至：{output_path}")
     return key_map

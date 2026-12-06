@@ -64,7 +64,7 @@ def extract_all_accounts_keys(output_base_dir):
     # 1. 获取所有 db_dir
     db_dirs = _get_all_db_dirs()
     if not db_dirs:
-        print("[!] 未找到任何微信数据目录")
+        print("[警告] 未找到任何微信数据目录")
         return []
     
     print(f"\n找到 {len(db_dirs)} 个微信账号数据目录")
@@ -91,7 +91,7 @@ def extract_all_accounts_keys(output_base_dir):
             json.dump({"db_dir": db_dir}, f, indent=2, ensure_ascii=False)
         
         # 提取密钥（使用所有进程，密钥会自动匹配）
-        print(f"\n[*] 提取 {wxid} 的密钥...")
+        print(f"\n[进行中] 正在提取账号 {wxid} 的密钥……")
         try:
             key_map = extract_keys(db_dir, keys_file)
             accounts.append({
@@ -101,9 +101,9 @@ def extract_all_accounts_keys(output_base_dir):
                 "keys_file": keys_file,
                 "key_count": len(key_map),
             })
-            print(f"[+] {wxid}: {len(key_map)} 个密钥")
+            print(f"[成功] 账号 {wxid}：已提取 {len(key_map)} 个密钥")
         except Exception as e:
-            print(f"[!] {wxid}: 提取失败 - {e}")
+            print(f"[失败] 账号 {wxid}：密钥提取失败 - {e}")
     
     return accounts
 
@@ -125,7 +125,7 @@ def _get_pids():
         raise RuntimeError("Weixin.exe 未运行")
     pids.sort(key=lambda x: x[1], reverse=True)
     for pid, mem in pids:
-        print(f"[+] Weixin.exe PID={pid} ({mem // 1024}MB)")
+        print(f"[进程] 微信 PID={pid}（占用 {mem // 1024} MB）")
     return pids
 
 
@@ -170,9 +170,9 @@ def extract_keys(db_dir, output_path, pid=None):
 
     db_files, salt_to_dbs = collect_db_files(db_dir)
 
-    print(f"\n找到 {len(db_files)} 个数据库, {len(salt_to_dbs)} 个不同的salt")
+    print(f"\n找到 {len(db_files)} 个数据库，包含 {len(salt_to_dbs)} 种不同盐值")
     for salt_hex, dbs in sorted(salt_to_dbs.items(), key=lambda x: len(x[1]), reverse=True):
-        print(f"  salt {salt_hex}: {', '.join(dbs)}")
+        print(f"  盐值 {salt_hex}：{', '.join(dbs)}")
 
     pids = _get_pids() if pid is None else [(pid, 0)]
 
@@ -185,14 +185,14 @@ def extract_keys(db_dir, output_path, pid=None):
     for pid_val, mem_kb in pids:
         h = kernel32.OpenProcess(0x0010 | 0x0400, False, pid_val)
         if not h:
-            print(f"[WARN] 无法打开进程 PID={pid_val}，跳过")
+            print(f"[警告] 无法打开进程 PID={pid_val}，已跳过")
             continue
 
         try:
             regions = _enum_regions(h)
             total_bytes = sum(s for _, s in regions)
             total_mb = total_bytes / 1024 / 1024
-            print(f"\n[*] 扫描 PID={pid_val} ({total_mb:.0f}MB, {len(regions)} 区域)")
+            print(f"\n[进行中] 正在扫描 PID={pid_val}（{total_mb:.0f} MB，{len(regions)} 个内存区域）")
 
             scanned_bytes = 0
             for reg_idx, (base, size) in enumerate(regions):
@@ -210,18 +210,18 @@ def extract_keys(db_dir, output_path, pid=None):
                     elapsed = time.time() - t0
                     progress = scanned_bytes / total_bytes * 100 if total_bytes else 100
                     print(
-                        f"  [{progress:.1f}%] {len(key_map)}/{len(salt_to_dbs)} salts matched, "
-                        f"{all_hex_matches} hex patterns, {elapsed:.1f}s"
+                        f"  [{progress:.1f}%] 已匹配 {len(key_map)}/{len(salt_to_dbs)} 个盐值，"
+                        f"发现 {all_hex_matches} 处十六进制特征，已用时 {elapsed:.1f} 秒"
                     )
         finally:
             kernel32.CloseHandle(h)
 
         if not remaining_salts:
-            print(f"\n[+] 所有密钥已找到，跳过剩余进程")
+            print("\n[完成] 已找到所有密钥，跳过剩余进程")
             break
 
     elapsed = time.time() - t0
-    print(f"\n扫描完成: {elapsed:.1f}s, {len(pids)} 个进程, {all_hex_matches} hex模式")
+    print(f"\n扫描完成：耗时 {elapsed:.1f} 秒，检查 {len(pids)} 个进程，发现 {all_hex_matches} 处十六进制特征")
 
     cross_verify_keys(db_files, salt_to_dbs, key_map, print)
     return save_results(db_files, salt_to_dbs, key_map, output_path, print)

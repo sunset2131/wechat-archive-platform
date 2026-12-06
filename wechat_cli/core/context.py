@@ -17,6 +17,7 @@ class AppContext:
         self.cfg = load_config(config_path)
         self.db_dir = self.cfg["db_dir"]
         self.decrypted_dir = self.cfg["decrypted_dir"]
+        self.decoded_image_dir = self.cfg["decoded_image_dir"]
         self.keys_file = self.cfg["keys_file"]
 
         if not os.path.exists(self.keys_file):

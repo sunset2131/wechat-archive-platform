@@ -4,20 +4,66 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
+import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import select
 
 from ..config import get_settings
-from ..db.models import Channel, ChannelSource, Message
+from ..db.models import Channel, ChannelSource, MediaAsset, Message, MessageMedia
 from ..db.session import session_scope
+from ..archive.media import message_media_payloads, resolve_asset_path
 from ..logging import get_logger
 from ..security import hash_token
 
 logger = get_logger(__name__)
+
+# Live listener state of this Web process.  Database api_status may be stale
+# after a restart, so the management API reports the runtime facts as well.
+_listener_lock = threading.Lock()
+_listener_state_by_channel: dict[int, tuple[int, bool, str | None]] = {}
+
+
+def record_listener_state(
+    channel_id: int, port: int, *, bound: bool, error: str | None = None
+) -> None:
+    with _listener_lock:
+        _listener_state_by_channel[channel_id] = (port, bound, error)
+
+
+def clear_listener_state(channel_id: int) -> None:
+    with _listener_lock:
+        _listener_state_by_channel.pop(channel_id, None)
+
+
+def get_listener_state(channel_id: int, port: int | None) -> tuple[bool, str | None]:
+    if port is None:
+        return False, None
+    with _listener_lock:
+        entry = _listener_state_by_channel.get(channel_id)
+    if entry is None or entry[0] != port:
+        return False, None
+    return entry[1], entry[2]
+
+
+def clear_removed_port_hints() -> None:
+    """Resolve "restart required" hints for channels whose port was removed.
+
+    A new Web process owns no such listener, so the hint is stale even when
+    dedicated listeners are disabled for this instance.
+    """
+    with session_scope() as db:
+        for channel in db.scalars(
+            select(Channel).where(
+                Channel.api_port.is_(None), Channel.api_status == "restart_required"
+            )
+        ).all():
+            channel.api_status = "shared" if channel.share_main_port else "unbound"
+            channel.api_error = None
 
 
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
@@ -30,8 +76,8 @@ class _ExclusiveHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def _message_payload(message: Message) -> dict:
-    return {
+def _message_payload(message: Message, db=None) -> dict:
+    payload = {
         "id": message.id,
         "server_id": str(message.server_id) if message.server_id is not None else None,
         "create_time": message.create_time.isoformat(),
@@ -42,6 +88,17 @@ def _message_payload(message: Message) -> dict:
         "content_text": message.content_text,
         "content_json": message.content_json,
     }
+    if db is not None:
+        media = message_media_payloads(db, [message.id]).get(message.id, [])
+        for item in media:
+            item["url"] = f"/v1/media/{item['id']}" if item.get("asset_id") else None
+            item.pop("asset_id", None)
+        thumbnail = next((item for item in media if item.get("variant") == "thumbnail"), None)
+        original = next((item for item in media if item.get("variant") == "original"), None)
+        if thumbnail and original:
+            original["thumbnail_url"] = thumbnail.get("url")
+        payload["media"] = media
+    return payload
 
 
 class _ChannelHandler(BaseHTTPRequestHandler):
@@ -50,7 +107,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
     server_version = "WeChatArchiveChannel/0.1"
 
     def log_message(self, fmt, *args):  # noqa: A003
-        logger.debug("channel %s: " + fmt, self.channel_id, *args)
+        logger.debug("通道 %s：" + fmt, self.channel_id, *args)
 
     def _send(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -59,6 +116,29 @@ class _ChannelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_media(self, asset: MediaAsset) -> None:
+        path = resolve_asset_path(asset)
+        if path is None:
+            self._send(404, {"detail": "media not found"})
+            return
+        etag = f'"{asset.sha256}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", asset.mime_type)
+        self.send_header("Content-Length", str(asset.size_bytes))
+        self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        with path.open("rb") as media_file:
+            shutil.copyfileobj(media_file, self.wfile)
 
     def _authorized(self) -> tuple[bool, str]:
         token = self.headers.get("X-Channel-Token", "")
@@ -117,6 +197,29 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                             ]
                         },
                     )
+                    return
+                media_match = re.fullmatch(r"/v1/media/(\d+)", parsed.path)
+                if media_match:
+                    media_id = int(media_match.group(1))
+                    asset = db.execute(
+                        select(MediaAsset)
+                        .join(MessageMedia, MessageMedia.asset_id == MediaAsset.id)
+                        .join(Message, Message.id == MessageMedia.message_id)
+                        .join(
+                            ChannelSource,
+                            (ChannelSource.conversation_id == Message.conversation_id)
+                            & (ChannelSource.account_id == Message.account_id),
+                        )
+                        .where(
+                            ChannelSource.channel_id == self.channel_id,
+                            MessageMedia.id == media_id,
+                        )
+                        .distinct()
+                    ).scalar_one_or_none()
+                    if asset is None:
+                        self._send(404, {"detail": "media not found"})
+                        return
+                    self._send_media(asset)
                     return
                 if parsed.path == "/v1/messages":
                     try:
@@ -201,7 +304,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     self._send(
                         200,
                         {
-                            "messages": [_message_payload(item) for item in rows],
+                            "messages": [_message_payload(item, db) for item in rows],
                             "has_more": has_more,
                             "next_before_id": rows[0].id if has_more and rows else None,
                             "next_before_time": (
@@ -214,7 +317,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     return
                 self._send(404, {"detail": "not found"})
         except Exception as exc:
-            logger.warning("channel %s request failed: %s", self.channel_id, exc)
+            logger.warning("通道 %s 请求处理失败：%s", self.channel_id, exc)
             self._send(500, {"detail": "internal error"})
 
 
@@ -222,6 +325,7 @@ class ChannelPortManager:
     def __init__(self) -> None:
         self.servers: dict[int, ThreadingHTTPServer] = {}
         self.threads: list[threading.Thread] = []
+        self.managed_ids: set[int] = set()
 
     def start(self) -> None:
         with session_scope() as db:
@@ -229,6 +333,7 @@ class ChannelPortManager:
                 select(Channel).where(Channel.api_port.is_not(None))
             ).all()
             for channel in channels:
+                self.managed_ids.add(channel.id)
                 handler = type(
                     f"ChannelHandler{channel.id}",
                     (_ChannelHandler,),
@@ -243,8 +348,14 @@ class ChannelPortManager:
                 except OSError as exc:
                     channel.api_status = "conflict"
                     channel.api_error = str(exc)
+                    record_listener_state(
+                        channel.id,
+                        channel.api_port,
+                        bound=False,
+                        error=str(exc),
+                    )
                     logger.warning(
-                        "channel %s port %s unavailable: %s",
+                        "通道 %s 的端口 %s 不可用：%s",
                         channel.id,
                         channel.api_port,
                         exc,
@@ -252,6 +363,7 @@ class ChannelPortManager:
                     continue
                 channel.api_status = "bound"
                 channel.api_error = None
+                record_listener_state(channel.id, channel.api_port, bound=True)
                 self.servers[channel.id] = server
                 thread = threading.Thread(
                     target=server.serve_forever,
@@ -267,5 +379,8 @@ class ChannelPortManager:
             server.server_close()
         for thread in self.threads:
             thread.join(timeout=2)
+        for channel_id in self.managed_ids:
+            clear_listener_state(channel_id)
         self.servers.clear()
         self.threads.clear()
+        self.managed_ids.clear()

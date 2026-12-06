@@ -93,6 +93,8 @@ macOS 还需要给运行命令的终端授予“完全磁盘访问权限”。
 
 所有命令默认输出 JSON，适合脚本或 AI 工具读取。需要人类可读文本时加 `--format text`。
 
+`history --media` 会按消息内的图片 MD5 定位本机 `.dat`，尝试解码微信旧 XOR 或新版 AES/XOR/WXGF 图片，并在 JSON `message_records[].media` 返回状态和可直接打开的解码文件路径。微信 4.x 动态图片需要 wxkey image-key 配置，WXGF 原图转换需要 ffmpeg。未下载到本机的图片会返回 `not_downloaded`，不会用同目录的其他图片冒充。
+
 ```powershell
 # 查看最近会话
 .\.venv\Scripts\wechat-cli.exe sessions --limit 10

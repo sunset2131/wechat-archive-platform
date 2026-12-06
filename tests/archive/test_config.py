@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -37,6 +39,16 @@ def test_accepts_valid_ports():
     assert settings.port == 8787
 
 
+def test_media_limits_and_directory_are_configurable(tmp_path):
+    settings = Settings(
+        **_valid_kwargs(media_dir=tmp_path / "media", max_image_bytes=64 * 1024 * 1024)
+    )
+    assert settings.media_dir == (tmp_path / "media").resolve()
+    assert settings.max_image_bytes == 64 * 1024 * 1024
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(max_image_bytes=0))
+
+
 def test_rejects_template_credentials():
     with pytest.raises(ValidationError):
         Settings(**_valid_kwargs(admin_password="CHANGE_ME"))
@@ -46,10 +58,38 @@ def test_rejects_template_credentials():
         Settings(**_valid_kwargs(database_url="postgresql+psycopg://CHANGE_ME/db"))
 
 
-def test_missing_required_secret_raises():
+def test_missing_required_secret_raises(monkeypatch):
+    monkeypatch.delenv("ARCHIVE_SECRET_KEY", raising=False)
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
             database_url="postgresql+psycopg://postgres:pw@127.0.0.1:5432/db",
             admin_password="password123",
         )
+
+
+def test_legacy_wechat_home_template_uses_default():
+    settings = Settings(**_valid_kwargs(wechat_cli_home=r"C:\Users\<you>\.wechat-cli"))
+    assert settings.wechat_cli_home == Path.home() / ".wechat-cli"
+
+
+def test_channel_public_url_is_normalized_and_must_be_http():
+    settings = Settings(
+        **_valid_kwargs(channel_public_url="https://archive.example.test/prefix/")
+    )
+    assert settings.channel_public_url == "https://archive.example.test/prefix"
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(channel_public_url="ftp://archive.example.test"))
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(channel_public_url="https://user:pw@archive.example.test"))
+
+
+def test_channel_public_host_rejects_paths_and_schemes():
+    assert Settings(**_valid_kwargs(channel_public_host="archive.example.test")).channel_public_host == "archive.example.test"
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(channel_public_host="http://archive.example.test"))
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(channel_public_host="archive.example.test:8443"))
+    assert Settings(**_valid_kwargs(channel_public_host="[::1]")).channel_public_host == "[::1]"
+    with pytest.raises(ValidationError):
+        Settings(**_valid_kwargs(channel_public_scheme="ftp"))

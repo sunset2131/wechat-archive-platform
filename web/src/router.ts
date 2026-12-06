@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { useAuth } from "./stores/auth";
-import AppLayout from "./layouts/AppLayout.vue";
+import AppShell from "./layouts/AppShell.vue";
 import LoginView from "./views/LoginView.vue";
 import DashboardView from "./views/DashboardView.vue";
 import ChannelsView from "./views/ChannelsView.vue";
@@ -12,19 +12,27 @@ import SettingsView from "./views/SettingsView.vue";
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/login", component: LoginView, meta: { public: true } },
+    { path: "/login", component: LoginView, meta: { public: true, title: "登录" } },
     {
       path: "/",
-      component: AppLayout,
+      component: AppShell,
       children: [
         { path: "", redirect: "/dashboard" },
-        { path: "dashboard", component: DashboardView },
-        { path: "channels", component: ChannelsView },
-        { path: "channels/new", component: ChannelEditorView },
-        { path: "channels/:id/edit", component: ChannelEditorView },
-        { path: "channels/:id", component: ChannelDetailView },
-        { path: "runs", component: RunsView },
-        { path: "settings", component: SettingsView },
+        { path: "dashboard", component: DashboardView, meta: { title: "总览" } },
+        { path: "channels", component: ChannelsView, meta: { title: "通道" } },
+        { path: "channels/new", component: ChannelEditorView, meta: { title: "新建通道" } },
+        { path: "channels/:id/edit", component: ChannelEditorView, meta: { title: "编辑通道" } },
+        {
+          path: "channels/:id",
+          component: ChannelDetailView,
+          meta: { title: "通道工作台", fullHeight: true },
+        },
+        {
+          path: "runs",
+          component: RunsView,
+          meta: { title: "运行监控", fullHeight: true },
+        },
+        { path: "settings", component: SettingsView, meta: { title: "系统设置" } },
       ],
     },
   ],

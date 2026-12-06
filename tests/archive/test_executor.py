@@ -3,14 +3,19 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from sqlalchemy import select
+
 from wechat_archive.archive.metadata import MetadataStats
 from wechat_archive.archive.service import AccountPaths, CollectionStats, SourceSnapshots
 from wechat_archive.db.models import (
+    AppSetting,
     Account,
     Channel,
     ChannelRun,
     ChannelSource,
     Conversation,
+    RunLog,
 )
 from wechat_archive.worker import executor
 from wechat_archive.worker.executor import execute_run
@@ -121,6 +126,16 @@ def test_execute_run_success(db, tmp_path, monkeypatch):
     assert stored_channel.last_inserted == 2
     assert stored_run.log_count >= 1
     assert stored_run.messages_in_scope == 0
+    log_messages = db.scalars(
+        select(RunLog.message).where(RunLog.run_id == run.id).order_by(RunLog.id)
+    ).all()
+    assert "正在为微信数据库创建快照" in log_messages
+    assert "正在同步账号联系人和会话信息" in log_messages
+    assert "开始采集 1 个会话" in log_messages
+    assert any(message.startswith("开始采集会话 ") for message in log_messages)
+    assert any(message.startswith("会话 ") and "采集完成" in message for message in log_messages)
+    assert any(message.startswith("采集汇总：") for message in log_messages)
+    assert all("set ARCHIVE_ALLOW_PARTIAL_SNAPSHOT=1" not in message for message in log_messages)
 
 
 def test_execute_missing_run_is_failed():
@@ -129,7 +144,17 @@ def test_execute_missing_run_is_failed():
 
 
 
-def test_partial_snapshot_marks_run_partial(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "allow_copy,shard_errors,expected",
+    [
+        (False, {}, "partial"),
+        (True, {}, "success"),
+        (True, {"message/message_0.db": "WAL 覆盖范围无法验证"}, "partial"),
+    ],
+)
+def test_copy_opt_in_does_not_override_shard_errors(
+    db, tmp_path, monkeypatch, allow_copy, shard_errors, expected
+):
     suffix = uuid.uuid4().hex[:8]
     account = Account(wxid=f"wxid_{suffix}", display_name="Test")
     db.add(account)
@@ -160,7 +185,7 @@ def test_partial_snapshot_marks_run_partial(db, tmp_path, monkeypatch):
         executor, "snapshot_sources",
         lambda paths, snapshotter, db=None, account_id=None: SourceSnapshots(
             message_paths={}, generation_by_db={}, session_db=None,
-            contact_db=None, quality="partial",
+            contact_db=None, quality="partial", errors=shard_errors,
         ),
     )
     monkeypatch.setattr(
@@ -173,5 +198,26 @@ def test_partial_snapshot_marks_run_partial(db, tmp_path, monkeypatch):
         executor, "collect_conversation_messages",
         lambda *args, **kwargs: CollectionStats(conversations=1, seen=0, inserted=0),
     )
+    settings = executor.get_settings().model_copy(update={"allow_partial_snapshot": allow_copy})
+    monkeypatch.setattr(executor, "get_settings", lambda: settings)
+    policy = db.get(AppSetting, "snapshot_policy")
+    if policy is None:
+        policy = AppSetting(key="snapshot_policy", value={})
+        db.add(policy)
+    policy.value = {"allow_partial_snapshot": allow_copy}
+    db.commit()
     outcome = execute_run(run.id, "worker-test")
-    assert outcome.status == "partial"
+    assert outcome.status == expected
+    if shard_errors:
+        assert "WAL 覆盖范围无法验证" in outcome.error
+    elif not allow_copy:
+        assert outcome.error == "复制快照的一致性范围有限"
+        assert "set ARCHIVE_ALLOW_PARTIAL_SNAPSHOT=1" not in outcome.error
+    elif allow_copy:
+        logs = db.scalars(
+            select(RunLog.message).where(RunLog.run_id == run.id)
+        ).all()
+        assert "已根据当前设置接受复制快照" in logs
+        assert all("set ARCHIVE_ALLOW_PARTIAL_SNAPSHOT=1" not in message for message in logs)
+    db.delete(db.get(AppSetting, "snapshot_policy"))
+    db.commit()

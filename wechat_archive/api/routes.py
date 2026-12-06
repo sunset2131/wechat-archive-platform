@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import secrets
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import func, select
+from fastapi.responses import FileResponse
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,11 +18,15 @@ from ..db.models import (
     Account,
     ApiToken,
     Channel,
+    ChannelDbRole,
     ChannelRun,
     ChannelSource,
     Contact,
     Conversation,
     Message,
+    MessageMedia,
+    MediaAsset,
+    MediaBackfill,
     NotificationSettings,
     RunLog,
 )
@@ -29,21 +35,27 @@ from ..security import encrypt_secret, generate_token, hash_token
 from ..collector.snapshot import Snapshotter
 from ..archive.metadata import sync_metadata
 from ..archive.service import discover_account_paths, snapshot_metadata_sources
-from ..config import BASE_DIR
 from ..services.channel_db import (
     channel_db_lock,
     create_channel_db,
     drop_channel_db,
-    lock_channel_db_access,
+    pause_channel_db_access,
     rotate_channel_db,
-    unlock_channel_db_access,
+)
+from ..services.snapshot_policy import (
+    allow_partial_snapshot,
+    set_allow_partial_snapshot,
 )
 from ..worker.scheduler import compute_next_run as worker_next_run
+from .channel_access import ChannelApiAccessState, describe_channel_access
+from .channel_ports import get_listener_state
 from .schemas import (
     ApiTokenIn,
     ApiTokenOut,
+    ChannelApiAccess,
     ChannelCreate,
     ChannelCreated,
+    ChannelDbAccess,
     ChannelOut,
     ChannelRunOut,
     ChannelUpdate,
@@ -53,7 +65,11 @@ from .schemas import (
     MessageOut,
     NotificationSettingsIn,
     NotificationSettingsOut,
+    SnapshotPolicyIn,
+    SnapshotPolicyOut,
     RunLogOut,
+    MediaBackfillOut,
+    MediaBackfillIn,
 )
 from .security import (
     authenticate,
@@ -65,8 +81,31 @@ from .security import (
     set_session_cookies,
     validate_origin,
 )
+from ..archive.media import message_media_payloads, resolve_asset_path
 
 router = APIRouter(prefix="/api/v1")
+
+
+def _messages_with_media(db: Session, messages: list[Message], channel_id: int) -> list[dict]:
+    media_by_message = message_media_payloads(db, [message.id for message in messages])
+    results = []
+    for message in messages:
+        payload = MessageOut.model_validate(message).model_dump()
+        entries = media_by_message.get(message.id, [])
+        for entry in entries:
+            entry["url"] = f"/api/v1/channels/{channel_id}/media/{entry['id']}" if entry.get("asset_id") else None
+            entry.pop("asset_id", None)
+        thumbnail = next((entry for entry in entries if entry.get("variant") == "thumbnail"), None)
+        original = next((entry for entry in entries if entry.get("variant") == "original"), None)
+        if thumbnail and original:
+            original["thumbnail_url"] = thumbnail.get("url")
+        payload["media"] = entries
+        results.append(payload)
+    return results
+
+
+def _backfill_out(job: MediaBackfill) -> MediaBackfillOut:
+    return MediaBackfillOut.model_validate(job)
 settings = get_settings()
 
 
@@ -109,8 +148,33 @@ def _channel_out(db: Session, channel: Channel) -> ChannelOut:
         .select_from(ChannelSource)
         .where(ChannelSource.channel_id == channel.id)
     )
+    current_settings = get_settings()
+    listener_bound, listener_error = get_listener_state(channel.id, channel.api_port)
+    access: ChannelApiAccessState = describe_channel_access(
+        share_main_port=channel.share_main_port,
+        api_port=channel.api_port,
+        api_status=channel.api_status,
+        api_error=channel.api_error,
+        channel_public_url=current_settings.channel_public_url,
+        channel_public_host=current_settings.channel_public_host,
+        channel_public_scheme=current_settings.channel_public_scheme,
+        channel_bind_host=current_settings.channel_bind_host,
+        enable_channel_ports=current_settings.enable_channel_ports,
+        listener_bound=listener_bound,
+        listener_error=listener_error,
+    )
+    db_role = db.get(ChannelDbRole, channel.id)
     item = ChannelOut.model_validate(channel)
-    return item.model_copy(update={"source_count": int(count or 0)})
+    return item.model_copy(
+        update={
+            "source_count": int(count or 0),
+            "api_access": ChannelApiAccess.model_validate(access.as_dict()),
+            "db_access": ChannelDbAccess(
+                role=db_role.role_name if db_role else None,
+                schema_name=db_role.schema_name if db_role else f"channel_{channel.id}",
+            ),
+        }
+    )
 
 
 def _slugify(value: str) -> str:
@@ -128,14 +192,35 @@ def _unique_slug(db: Session, base: str) -> str:
     return candidate
 
 
+def _lock_port_allocation(db: Session) -> None:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('wechat-archive-channel-ports', 0))"))
+
+
+def _check_port_available(
+    db: Session, requested: int, channel_id: int | None = None
+) -> None:
+    if requested == settings.port:
+        raise HTTPException(
+            status_code=409, detail="api_port conflicts with the main web port"
+        )
+    _lock_port_allocation(db)
+    query = select(Channel.id).where(Channel.api_port == requested)
+    if channel_id is not None:
+        query = query.where(Channel.id != channel_id)
+    if db.scalar(query):
+        raise HTTPException(status_code=409, detail="api_port already in use")
+
+
 def _assign_port(db: Session, requested: int | None) -> int:
     if requested is not None:
-        if db.scalar(select(Channel.id).where(Channel.api_port == requested)):
-            raise HTTPException(status_code=409, detail="api_port already in use")
+        _check_port_available(db, requested)
         return requested
-    used = set(db.scalars(select(Channel.api_port).where(Channel.api_port.is_not(None))))
+    _lock_port_allocation(db)
+    used = set(
+        db.scalars(select(Channel.api_port).where(Channel.api_port.is_not(None)))
+    )
     for port in range(settings.channel_port_start, settings.channel_port_end + 1):
-        if port not in used:
+        if port not in used and port != settings.port:
             return port
     raise HTTPException(status_code=409, detail="no channel port available")
 
@@ -249,9 +334,7 @@ def sync_account_metadata(
     )
     if paths is None:
         raise HTTPException(status_code=400, detail="account config/keys not found")
-    temp_root = BASE_DIR / ".archive-tmp"
-    temp_root.mkdir(parents=True, exist_ok=True)
-    with Snapshotter(temp_root=temp_root) as snapshotter:
+    with Snapshotter() as snapshotter:
         sources = snapshot_metadata_sources(paths, snapshotter)
         if not sources.session_db or not sources.contact_db:
             raise HTTPException(
@@ -295,6 +378,15 @@ def create_channel(
     if account is None:
         raise HTTPException(status_code=400, detail="account not found")
     token = generate_token("wac")
+    dedicated_port = payload.api_port
+    share_main_port = payload.share_main_port
+    if "share_main_port" not in payload.model_fields_set and dedicated_port is not None:
+        # Existing clients that request a port have opted into dedicated access.
+        share_main_port = False
+    if dedicated_port is not None:
+        _check_port_available(db, dedicated_port)
+    elif payload.api_auto_port or not share_main_port:
+        dedicated_port = _assign_port(db, None)
     channel = Channel(
         name=payload.name,
         slug=_unique_slug(db, payload.slug or payload.name),
@@ -307,10 +399,11 @@ def create_channel(
         weekdays=payload.weekdays,
         timezone=payload.timezone,
         notify_override=payload.notify_override,
-        share_main_port=payload.share_main_port,
-        api_port=_assign_port(db, payload.api_port),
+        share_main_port=share_main_port,
+        api_port=dedicated_port,
         api_token_hash=hash_token(token),
-        api_status="unbound",
+        api_status="shared" if dedicated_port is None else "restart_required",
+        api_error=None,
     )
     if channel.enabled:
         channel.next_run_at = worker_next_run(channel, datetime.now(timezone.utc))
@@ -342,40 +435,52 @@ def update_channel(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    with channel_db_lock(db, channel_id):
-        channel = db.scalar(
-            select(Channel)
-            .where(Channel.id == channel_id)
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        )
-        if channel is None:
+    with channel_db_lock(db, channel_id) as db:
+        if db.get(Channel, channel_id) is None:
             raise HTTPException(status_code=404, detail="channel not found")
         data = payload.model_dump(exclude_unset=True)
         conversation_ids = data.pop("conversation_ids", None)
-        locked = None
-        try:
-            if conversation_ids is not None:
-                locked = lock_channel_db_access(db, channel.id)
-                channel = db.scalar(
-                    select(Channel)
-                    .where(Channel.id == channel_id)
-                    .execution_options(populate_existing=True)
-                    .with_for_update()
-                )
+        access = pause_channel_db_access(db, channel_id) if conversation_ids is not None else nullcontext()
+        with access:
+            channel = db.get(Channel, channel_id, populate_existing=True, with_for_update=True)
             requested_port = data.pop("api_port", "__missing__")
+            auto_port = bool(data.pop("api_auto_port", False))
+            share_changed = "share_main_port" in data
             if requested_port != "__missing__" and requested_port != channel.api_port:
-                if requested_port is not None and db.scalar(
-                    select(Channel.id).where(
-                        Channel.api_port == requested_port, Channel.id != channel.id
-                    )
-                ):
-                    raise HTTPException(status_code=409, detail="api_port already in use")
+                previous_port = channel.api_port
+                if requested_port is not None:
+                    _check_port_available(db, requested_port, channel.id)
+
                 channel.api_port = requested_port
-                channel.api_status = "unbound"
+                listener_bound, _ = get_listener_state(channel.id, previous_port)
+                channel.api_status = "restart_required" if requested_port is not None or listener_bound else "unbound"
+                channel.api_error = None
+                if requested_port is None and listener_bound:
+                    channel.api_error = f"独立端口 {previous_port} 已移除；重启 Web 后释放端口"
+            if auto_port and channel.api_port is None:
+                channel.api_port = _assign_port(db, None)
+                channel.api_status = "restart_required"
                 channel.api_error = None
             for key, value in data.items():
                 setattr(channel, key, value)
+            if (
+                share_changed
+                and channel.share_main_port is False
+                and channel.api_port is None
+                and requested_port == "__missing__"
+                and not auto_port
+            ):
+                channel.api_port = _assign_port(db, None)
+                channel.api_status = "restart_required"
+                channel.api_error = None
+            if not channel.share_main_port and channel.api_port is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="channel must share the main port or use a dedicated port",
+                )
+            if channel.api_port is None and channel.api_status != "restart_required":
+                channel.api_status = "shared" if channel.share_main_port else "unbound"
+                channel.api_error = None
             if conversation_ids is not None:
                 _set_sources(db, channel, conversation_ids)
             if channel.enabled:
@@ -385,13 +490,6 @@ def update_channel(
             else:
                 channel.next_run_at = None
             db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            if locked is not None:
-                unlock_channel_db_access(db, channel_id)
-                db.commit()
         return _channel_out(db, channel)
 
 
@@ -401,18 +499,14 @@ def delete_channel(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    with channel_db_lock(db, channel_id):
-        channel = db.scalar(
-            select(Channel)
-            .where(Channel.id == channel_id)
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        )
+    with channel_db_lock(db, channel_id) as db:
+        channel = db.get(Channel, channel_id)
         if channel is None:
             raise HTTPException(status_code=404, detail="channel not found")
-        drop_channel_db(db, channel)
-        db.delete(channel)
-        db.commit()
+        with pause_channel_db_access(db, channel_id):
+            channel = db.get(Channel, channel_id, populate_existing=True, with_for_update=True)
+            drop_channel_db(db, channel)
+            db.delete(channel)
         return {"ok": True}
 
 
@@ -475,7 +569,7 @@ def resume_channel(channel_id: int, db: Session = Depends(get_db), _=Depends(req
 def rotate_db_password(
     channel_id: int, db: Session = Depends(get_db), _=Depends(require_admin)
 ):
-    with channel_db_lock(db, channel_id):
+    with channel_db_lock(db, channel_id) as db:
         channel = db.scalar(
             select(Channel)
             .where(Channel.id == channel_id)
@@ -575,13 +669,166 @@ def channel_messages(
     rows = rows[:limit]
     rows.reverse()
     return {
-        "messages": [MessageOut.model_validate(row) for row in rows],
+        "messages": _messages_with_media(db, rows, channel_id),
         "has_more": has_more,
         "next_before_id": rows[0].id if has_more and rows else None,
         "next_before_time": (
             rows[0].create_time.isoformat() if has_more and rows else None
         ),
     }
+
+
+@router.get("/channels/{channel_id}/media/{media_id}")
+def channel_media(
+    channel_id: int,
+    media_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    _=Depends(current_admin),
+):
+    row = db.execute(
+        select(MediaAsset)
+        .join(MessageMedia, MessageMedia.asset_id == MediaAsset.id)
+        .join(Message, Message.id == MessageMedia.message_id)
+        .join(
+            ChannelSource,
+            (ChannelSource.conversation_id == Message.conversation_id)
+            & (ChannelSource.account_id == Message.account_id),
+        )
+        .where(ChannelSource.channel_id == channel_id, MessageMedia.id == media_id)
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="media not found")
+    path = resolve_asset_path(row)
+    if path is None:
+        raise HTTPException(status_code=404, detail="media not found")
+    etag = f'"{row.sha256}"'
+    headers = {
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
+    }
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(
+        path,
+        media_type=row.mime_type,
+        headers=headers,
+    )
+
+
+@router.get("/channels/{channel_id}/media-backfill", response_model=MediaBackfillOut | None)
+def get_media_backfill(
+    channel_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(current_admin),
+):
+    if db.get(Channel, channel_id) is None:
+        raise HTTPException(status_code=404, detail="channel not found")
+    job = db.scalar(
+        select(MediaBackfill)
+        .where(MediaBackfill.channel_id == channel_id)
+        .order_by(MediaBackfill.id.desc())
+        .limit(1)
+    )
+    return _backfill_out(job) if job else None
+
+
+@router.post("/channels/{channel_id}/media-backfill/start", response_model=MediaBackfillOut)
+def start_media_backfill(
+    channel_id: int,
+    payload: MediaBackfillIn = MediaBackfillIn(),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    channel = db.get(Channel, channel_id)
+    if channel is None:
+        raise HTTPException(status_code=404, detail="channel not found")
+    active = db.scalar(
+        select(MediaBackfill.id).where(
+            MediaBackfill.status.in_(("pending", "running"))
+        )
+    )
+    paused_channel_job = db.scalar(
+        select(MediaBackfill.id).where(
+            MediaBackfill.channel_id == channel_id,
+            MediaBackfill.status == "paused",
+        )
+    )
+    if active or paused_channel_job:
+        raise HTTPException(status_code=409, detail="another media backfill is active")
+    job = MediaBackfill(
+        channel_id=channel_id,
+        status="pending",
+        retry_failed=payload.retry_failed,
+        whitelist_version=channel.whitelist_version,
+        status_counts={},
+    )
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="another media backfill is active")
+    db.refresh(job)
+    return _backfill_out(job)
+
+
+def _set_backfill_state(channel_id: int, state: str, db: Session) -> MediaBackfillOut:
+    job = db.scalar(
+        select(MediaBackfill)
+        .where(
+            MediaBackfill.channel_id == channel_id,
+            MediaBackfill.status.in_(("pending", "running", "paused")),
+        )
+        .order_by(MediaBackfill.id.desc())
+        .with_for_update()
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="active media backfill not found")
+    if state == "paused":
+        job.status = "paused"
+        job.paused_at = datetime.now(timezone.utc)
+        job.worker_id = None
+        job.lease_expires_at = None
+    else:
+        other_active = db.scalar(
+            select(MediaBackfill.id).where(
+                MediaBackfill.id != job.id,
+                MediaBackfill.status.in_(("pending", "running")),
+            )
+        )
+        if other_active:
+            raise HTTPException(status_code=409, detail="another media backfill is active")
+        job.status = "pending"
+        job.paused_at = None
+        job.worker_id = None
+        job.lease_expires_at = None
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="another media backfill is active")
+    db.refresh(job)
+    return _backfill_out(job)
+
+
+@router.post("/channels/{channel_id}/media-backfill/pause", response_model=MediaBackfillOut)
+def pause_media_backfill(
+    channel_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    return _set_backfill_state(channel_id, "paused", db)
+
+
+@router.post("/channels/{channel_id}/media-backfill/resume", response_model=MediaBackfillOut)
+def resume_media_backfill(
+    channel_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    return _set_backfill_state(channel_id, "pending", db)
 
 
 @router.get("/channels/{channel_id}/runs", response_model=list[ChannelRunOut])
@@ -733,6 +980,23 @@ def update_notification_settings(
     row.notify_on = payload.notify_on
     db.commit()
     return get_notification_settings(db, _)
+
+
+@router.get("/settings/snapshot-policy", response_model=SnapshotPolicyOut)
+def get_snapshot_policy(
+    db: Session = Depends(get_db), _=Depends(current_admin)
+):
+    return SnapshotPolicyOut(allow_partial_snapshot=allow_partial_snapshot(db))
+
+
+@router.put("/settings/snapshot-policy", response_model=SnapshotPolicyOut)
+def update_snapshot_policy(
+    payload: SnapshotPolicyIn,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    enabled = set_allow_partial_snapshot(db, payload.allow_partial_snapshot)
+    return SnapshotPolicyOut(allow_partial_snapshot=enabled)
 
 
 @router.get("/tokens", response_model=list[ApiTokenOut])

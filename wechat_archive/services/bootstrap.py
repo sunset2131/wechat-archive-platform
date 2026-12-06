@@ -25,7 +25,7 @@ def ensure_bootstrap_data() -> None:
             .on_conflict_do_nothing(index_elements=["username"])
         )
         if admin_result.rowcount:
-            logger.info("created bootstrap admin user %s", settings.admin_username)
+            logger.info("已创建初始管理员账号 %s", settings.admin_username)
 
         notification_result = db.execute(
             insert(NotificationSettings)
@@ -45,11 +45,11 @@ def ensure_bootstrap_data() -> None:
             .on_conflict_do_nothing(index_elements=["id"])
         )
         if notification_result.rowcount:
-            logger.info("created default notification settings")
+            logger.info("已创建默认通知设置")
 
         from .accounts import sync_account_rows
 
         try:
             sync_account_rows(db)
         except Exception as exc:
-            logger.warning("account discovery skipped: %s", exc)
+            logger.warning("跳过微信账号发现：%s", exc)

@@ -65,25 +65,25 @@ def export_all_accounts(output_path, limit, max_chats, start_time, end_time, onl
     # 调试输出函数
     def debug_log(msg):
         if debug:
-            click.echo(f"[DEBUG] {msg}")
+            click.echo(f"[调试] {msg}")
 
     # 处理 --daily 参数：自动计算昨天日期
     if daily:
         from datetime import date, timedelta
         yesterday = (date.today() - timedelta(days=1)).strftime('%Y-%m-%d')
         active_since = yesterday
-        click.echo(f"[DAILY] 自动计算昨天日期: {yesterday}")
+        click.echo(f"[每日导出] 自动计算的起始日期：{yesterday}")
     
-    debug_log(f"ACCOUNTS_DIR = {ACCOUNTS_DIR}")
-    debug_log(f"ACCOUNTS_INDEX_FILE = {ACCOUNTS_INDEX_FILE}")
-    debug_log(f"accounts index exists = {os.path.exists(ACCOUNTS_INDEX_FILE)}")
+    debug_log(f"账号目录：{ACCOUNTS_DIR}")
+    debug_log(f"账号索引文件：{ACCOUNTS_INDEX_FILE}")
+    debug_log(f"账号索引文件是否存在：{os.path.exists(ACCOUNTS_INDEX_FILE)}")
 
     # 获取所有账号（去重，防止 accounts.json 有重复）
     accounts = list(set(list_accounts()))
-    debug_log(f"Found accounts: {accounts}")
+    debug_log(f"发现的账号：{accounts}")
 
     if not accounts:
-        click.echo("错误: 未找到任何账号,请先运行 wechat-cli init --all", err=True)
+        click.echo("错误：未找到任何账号，请先运行 wechat-cli init --all", err=True)
         click.echo("")
         click.echo("调试信息:")
         click.echo(f"  ACCOUNTS_DIR: {ACCOUNTS_DIR}")
@@ -96,7 +96,7 @@ def export_all_accounts(output_path, limit, max_chats, start_time, end_time, onl
             except Exception as e:
                 click.echo(f"  读取失败: {e}")
         click.echo("")
-        click.echo("解决方法:")
+        click.echo("解决方法：")
         click.echo("  1. 确保微信已登录且数据已解密")
         click.echo("  2. 运行: wechat-cli init --all")
         ctx.exit(1)
@@ -115,7 +115,7 @@ def export_all_accounts(output_path, limit, max_chats, start_time, end_time, onl
         index_dir = output_dir / "daily-index"
         index_dir.mkdir(parents=True, exist_ok=True)
         index_file = str(index_dir / f"{active_since}.txt")
-        click.echo(f"[DAILY] 索引文件: {index_file}")
+        click.echo(f"[每日导出] 索引文件：{index_file}")
     
     # 全量导出也生成索引
     if not daily and not index_file:
@@ -123,7 +123,7 @@ def export_all_accounts(output_path, limit, max_chats, start_time, end_time, onl
         index_dir.mkdir(parents=True, exist_ok=True)
         from datetime import date
         index_file = str(index_dir / f"{date.today().strftime('%Y-%m-%d')}.txt")
-        click.echo(f"[EXPORT] 索引文件: {index_file}")
+        click.echo(f"[导出] 索引文件：{index_file}")
 
     # 解析时间范围（用于导出消息的时间过滤）
     start_ts, end_ts = parse_time_range(start_time or '', end_time or '')
@@ -168,7 +168,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
     # 调试输出函数
     def debug_log(msg):
         if debug:
-            click.echo(f"    [DEBUG] {msg}")
+            click.echo(f"    [调试] {msg}")
 
     # 加载配置
     cfg = load_account_config(wxid)
@@ -176,27 +176,27 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
     keys_file = cfg["keys_file"]
     decrypted_dir = cfg.get("decrypted_dir", os.path.join(ACCOUNTS_DIR, wxid, "decrypted"))
 
-    debug_log(f"db_dir = {db_dir}")
-    debug_log(f"keys_file = {keys_file}")
-    debug_log(f"keys_file exists = {os.path.exists(keys_file)}")
+    debug_log(f"数据库目录：{db_dir}")
+    debug_log(f"密钥文件：{keys_file}")
+    debug_log(f"密钥文件是否存在：{os.path.exists(keys_file)}")
 
     # 加载密钥
     keys_json = json.load(open(keys_file))
     from ..core.key_utils import strip_key_metadata
     all_keys = strip_key_metadata(keys_json)
 
-    debug_log(f"all_keys count = {len(all_keys)}")
+    debug_log(f"密钥总数：{len(all_keys)}")
 
     # 初始化 cache（使用固定解密目录）
     cache = DBCache(all_keys, db_dir, decrypted_dir)
     debug_log(f"缓存目录: {cache.CACHE_DIR}")
 
-    debug_log(f"cache initialized")
+    debug_log("数据库缓存已初始化")
 
     # 查找所有 msg db
     msg_db_keys = [k for k in all_keys if 'message' in k.lower()]
-    debug_log(f"msg_db_keys count = {len(msg_db_keys)}")
-    debug_log(f"msg_db_keys sample: {msg_db_keys[:3]}...")
+    debug_log(f"消息数据库数量：{len(msg_db_keys)}")
+    debug_log(f"消息数据库示例：{msg_db_keys[:3]}…")
 
     # 获取联系人名称
     import time
@@ -208,10 +208,10 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
 
     # 获取账号自己的 username
     self_username = get_self_username(db_dir, cache, decrypted_dir)
-    debug_log(f"账号自己的 username: {self_username}")
+    debug_log(f"账号自己的用户名：{self_username}")
     # 获取自己的昵称
     self_display_name = names.get(self_username, self_username) if self_username else ''
-    debug_log(f"账号自己的昵称: {self_display_name}")
+    debug_log(f"账号自己的昵称：{self_display_name}")
 
     # 显示名函数
     def display_name_fn(username, names_dict):
@@ -226,7 +226,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
     account_dir.mkdir(parents=True, exist_ok=True)
 
     # 查找所有聊天
-    click.echo(f"  [1/2] 查找聊天会话...")
+    click.echo("  [1/2] 正在查找聊天会话……")
 
     # 先构建 username -> MD5 hash 映射
     import hashlib
@@ -252,7 +252,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
             with closing(sqlite3.connect(session_db_path)) as conn:
                 # 先探测 SessionTable 的实际列名
                 columns = [col[1] for col in conn.execute("PRAGMA table_info(SessionTable)").fetchall()]
-                debug_log(f"SessionTable 列名: {columns}")
+                debug_log(f"SessionTable 列名：{columns}")
                 
                 # 尝试找到存储聊天名称的列
                 # 只用真正的名称列，不用 last_sender_display_name
@@ -266,11 +266,11 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                 if 'username' not in columns:
                     debug_log("SessionTable 没有 username 列，跳过")
                 elif name_column:
-                    debug_log(f"使用列: username, {name_column}")
+                    debug_log(f"使用列：username、{name_column}")
                     session_rows = conn.execute(
                         f"SELECT username, {name_column} FROM SessionTable"
                     ).fetchall()
-                    debug_log(f"SessionTable 会话数: {len(session_rows)}")
+                    debug_log(f"SessionTable 会话数：{len(session_rows)}")
                     for uname, display_name in session_rows:
                         if uname and uname not in names:
                             # 补充到 names
@@ -300,9 +300,9 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                             if uname not in names:
                                 names[uname] = uname  # 用 username 作为显示名
         except Exception as e:
-            debug_log(f"读取 session.db 失败: {e}")
+            debug_log(f"读取 session.db 失败：{e}")
 
-    debug_log(f"hash_to_username 总数: {len(hash_to_username)}")
+    debug_log(f"用户名哈希映射总数：{len(hash_to_username)}")
 
     chats = []
     msg_scan_start = time.time()
@@ -313,7 +313,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
         
         db_open_time = time.time() - msg_scan_start
         if db_open_time > 1.0:
-            debug_log(f"[慢] 解密 {db_key} 耗时: {db_open_time:.2f}s")
+            debug_log(f"[耗时较长] 解密 {db_key} 用时：{db_open_time:.2f} 秒")
         msg_scan_start = time.time()  # 重置计时
 
         try:
@@ -331,7 +331,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                     chat_username = hash_to_username.get(table_hash)
                     if not chat_username:
                         # 没找到匹配的联系人，跳过（无法识别身份）
-                        debug_log(f"表 {table_name} hash={table_hash} 没匹配到联系人，跳过")
+                        debug_log(f"表 {table_name} 的哈希 {table_hash} 未匹配到联系人，已跳过")
                         continue
                     
                     # 只保留私聊：wxid_ 开头或普通微信号（不含特殊标识）
@@ -344,7 +344,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                         is_private_chat = True
                     
                     if not is_private_chat:
-                        debug_log(f"跳过非私聊: {chat_username}")
+                        debug_log(f"跳过非私聊会话：{chat_username}")
                         continue
                     
                     # 进一步检查：查询 local_type 和 verify_flag，排除服务号
@@ -355,7 +355,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                         # local_type != 1 → 不是个人联系人，跳过
                         # verify_flag > 0 → 认证账号（服务号），跳过
                         if local_type != 1 or verify_flag > 0:
-                            debug_log(f"跳过服务号: {chat_username} (local_type={local_type}, verify_flag={verify_flag})")
+                            debug_log(f"跳过服务号：{chat_username}（local_type={local_type}，verify_flag={verify_flag}）")
                             continue
 
                     # 获取最新消息时间
@@ -376,9 +376,9 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                                 active_count = active_row[0] if active_row else 0
                                 if active_count == 0:
                                     # 时间范围内无消息，跳过
-                                    debug_log(f"跳过 {table_name}: 时间范围内无消息")
+                                    debug_log(f"跳过 {table_name}：指定时间范围内没有消息")
                                     continue
-                                debug_log(f"{table_name}: 时间范围内有 {active_count} 条消息")
+                                debug_log(f"{table_name}：指定时间范围内有 {active_count} 条消息")
                             
                             # 如果指定了 --active-since，检查该日期是否有消息（筛选聊天，不限制导出时间）
                             if active_since_ts:
@@ -390,9 +390,9 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                                 active_count = active_row[0] if active_row else 0
                                 if active_count == 0:
                                     # 该日期无消息，跳过
-                                    debug_log(f"跳过 {table_name}: --active-since 日期内无消息")
+                                    debug_log(f"跳过 {table_name}：--active-since 指定日期内没有消息")
                                     continue
-                                debug_log(f"{table_name}: --active-since 日期内有 {active_count} 条消息")
+                                debug_log(f"{table_name}：--active-since 指定日期内有 {active_count} 条消息")
                             
                             display_name = display_name_fn(chat_username, names)
                             
@@ -406,7 +406,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                                     old['max_time'] = max_time
                                     old['db_path'] = db_path
                                     old['table_name'] = table_name
-                                debug_log(f"合并 {table_name}: {chat_username} 已存在，合并消息数")
+                                debug_log(f"合并 {table_name}：会话 {chat_username} 已存在，正在合并消息数量")
                             else:
                                 chats.append({
                                     'username': chat_username,
@@ -418,10 +418,10 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                                 })
                     except Exception as e:
                         if debug:
-                            debug_log(f"查询 {table_name} 失败: {e}")
+                            debug_log(f"查询 {table_name} 失败：{e}")
         except Exception as e:
             if debug:
-                debug_log(f"读取 {db_key} 失败: {e}")
+                debug_log(f"读取 {db_key} 失败：{e}")
 
     # 排序（按最新消息时间）
     chats.sort(key=lambda x: x['max_time'], reverse=True)
@@ -492,10 +492,10 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
             )
             collect_time = time.time() - collect_start
             if collect_time > 0.5:
-                click.echo(f"      [慢] 收集消息耗时: {collect_time:.2f}s ({len(lines)} 条)")
+                click.echo(f"      [较慢] 收集消息耗时：{collect_time:.2f} 秒（{len(lines)} 条）")
 
             if not lines:
-                click.echo(f"      跳过: 无消息")
+                click.echo("      跳过：没有消息")
                 continue
 
             # 转换为 messages 格式
@@ -532,7 +532,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
                 })
             convert_time = time.time() - convert_start
             if convert_time > 0.5:
-                click.echo(f"      [慢] 转换消息耗时: {convert_time:.2f}s")
+                click.echo(f"      [较慢] 转换消息耗时：{convert_time:.2f} 秒")
 
             # 生成 HTML
             # 如果用了 --active-since，时间显示为 "最早" 到 "最新"
@@ -549,7 +549,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
             )
             html_time = time.time() - html_start
             if html_time > 0.5:
-                click.echo(f"      [慢] 生成HTML耗时: {html_time:.2f}s")
+                click.echo(f"      [较慢] 生成 HTML 耗时：{html_time:.2f} 秒")
 
             html_path = chat_dir / f"{folder_name}.html"  # 用 wxid 作为文件名
             html_path.write_text(html_content, encoding="utf-8")
@@ -565,7 +565,7 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
             )
             md_time = time.time() - md_start
             if md_time > 0.5:
-                click.echo(f"      [慢] 生成MD耗时: {md_time:.2f}s")
+                click.echo(f"      [较慢] 生成 Markdown 耗时：{md_time:.2f} 秒")
 
             md_path = chat_dir / f"{folder_name}.md"  # 用 wxid 作为文件名
             md_path.write_text(md_content, encoding="utf-8")
@@ -591,11 +591,11 @@ def _export_account(wxid, output_dir, limit, max_chats, start_ts, end_ts, start_
             
             chat_total = time.time() - chat_start
             if chat_total > 1.0:
-                safe_echo(f"      [慢] 总耗时: {chat_total:.2f}s")
+                safe_echo(f"      [较慢] 总耗时：{chat_total:.2f} 秒")
             export_times.append(chat_total)
 
         except Exception as e:
-            safe_echo(f"      失败: {e}")
+            safe_echo(f"      失败：{e}")
             failed += 1
             if debug:
                 import traceback

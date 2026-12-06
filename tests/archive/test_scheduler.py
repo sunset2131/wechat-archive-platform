@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
@@ -9,10 +11,22 @@ from wechat_archive.archive.service import CollectionStats
 from wechat_archive.db.models import Account, Channel, ChannelRun
 from wechat_archive.worker.scheduler import (
     RunOutcome,
+    _in_window,
     claim_run,
     compute_next_run,
     finish_run,
 )
+
+
+def test_weekday_schedule_without_hour_limits():
+    channel = SimpleNamespace(
+        enabled=True, weekdays=[2], timezone="Asia/Shanghai",
+        window_start=None, window_end=None, interval_minutes=15,
+    )
+    monday = datetime(2026, 12, 7, 10, tzinfo=ZoneInfo(channel.timezone))
+    tuesday_midnight = datetime(2026, 12, 8, tzinfo=ZoneInfo(channel.timezone))
+    assert not _in_window(channel, monday)
+    assert compute_next_run(channel, monday) == tuesday_midnight
 
 
 def _channel(db, *, due=True, enabled=True):

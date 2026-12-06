@@ -298,6 +298,90 @@ class MessageRaw(Base):
     )
 
 
+class MediaAsset(TimestampMixin, Base):
+    __tablename__ = "media_assets"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    sha256: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    relative_path: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+
+
+class MessageMedia(Base):
+    __tablename__ = "message_media"
+    __table_args__ = (
+        UniqueConstraint("message_id", "variant", name="uq_message_media_variant"),
+        CheckConstraint(
+            "variant IN ('original', 'thumbnail')", name="message_media_variant"
+        ),
+        CheckConstraint(
+            "status IN ('available', 'thumbnail_only', 'not_downloaded', "
+            "'needs_image_key', 'needs_ffmpeg', 'decode_failed', "
+            "'unsupported_format', 'too_large')",
+            name="message_media_status",
+        ),
+        Index("ix_message_media_status_message", "status", "message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    asset_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("media_assets.id", ondelete="RESTRICT")
+    )
+    variant: Mapped[str] = mapped_column(String(16), nullable=False, default="original")
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_summary: Mapped[str | None] = mapped_column(String(500))
+    recovery_hint: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class MediaBackfill(Base):
+    __tablename__ = "media_backfills"
+    __table_args__ = (
+        Index(
+            "ux_media_backfills_one_active",
+            text("(true)"),
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+        Index("ix_media_backfills_channel", "channel_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("channels.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    total_messages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed_messages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checkpoint_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    status_counts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    retry_failed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    whitelist_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    error: Mapped[str | None] = mapped_column(Text)
+    worker_id: Mapped[str | None] = mapped_column(String(128))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class ChannelRun(Base):
     __tablename__ = "channel_runs"
     __table_args__ = (

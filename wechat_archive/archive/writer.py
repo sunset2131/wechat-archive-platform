@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -256,3 +256,87 @@ def upsert_message(
     _upsert_raw(db, message.id, raw)
     _ensure_source(db, message.id, account_id, raw)
     return WriteResult("inserted", message.id)
+
+
+def upsert_messages(
+    db: Session, account_id: int, conversation_id: int, batch: list[RawMessage]
+) -> list[WriteResult]:
+    """Write a batch from one table, using the single-row writer for merges and edits."""
+    if not batch:
+        return []
+    first = batch[0]
+    source_db, source_table, generation = first.source_db, first.source_table, first.source_generation
+    local_ids = [raw.local_id for raw in batch]
+    server_ids = [raw.server_id for raw in batch if _positive_server_id(raw.server_id) is not None]
+    source_filters = (
+        MessageSource.account_id == account_id,
+        MessageSource.source_db == source_db,
+        MessageSource.source_table == source_table,
+        MessageSource.source_generation == generation,
+    )
+    aliases = {
+        local_id: (message, raw_id)
+        for local_id, message, raw_id in db.execute(
+            select(MessageSource.local_id, Message, MessageRaw.message_id)
+            .join(Message, Message.id == MessageSource.message_id)
+            .outerjoin(MessageRaw, MessageRaw.message_id == Message.id)
+            .where(*source_filters, MessageSource.local_id.in_(local_ids))
+        )
+    }
+    if len(aliases) == len(batch) and all(
+        aliases[raw.local_id][1] is not None
+        and aliases[raw.local_id][0].conversation_id == conversation_id
+        and aliases[raw.local_id][0].content_hash == raw.content_hash
+        and (
+            _positive_server_id(raw.server_id) is None
+            or aliases[raw.local_id][0].server_id == raw.server_id
+        )
+        for raw in batch
+    ):
+        return [WriteResult("existing", aliases[raw.local_id][0].id) for raw in batch]
+
+    if not aliases and len(server_ids) == len(set(server_ids)) and generation:
+        collision = db.scalar(
+            select(Message.id)
+            .where(
+                Message.account_id == account_id,
+                or_(
+                    (Message.source_db == source_db)
+                    & (Message.source_table == source_table)
+                    & (Message.source_generation == generation)
+                    & Message.local_id.in_(local_ids),
+                    (Message.conversation_id == conversation_id) & Message.server_id.in_(server_ids),
+                ),
+            )
+            .limit(1)
+        )
+        if collision is None:
+            messages = [_new_message(account_id, conversation_id, raw) for raw in batch]
+            db.add_all(messages)
+            db.flush()
+            pairs = list(zip(messages, batch, strict=True))
+            db.execute(
+                insert(MessageRaw).values([
+                    {
+                        "message_id": message.id,
+                        "content_raw": raw.content_raw,
+                        "content_encoding": raw.content_raw_encoding,
+                        "source_meta": raw.source_meta,
+                        "source_encoding": raw.source_meta_encoding,
+                    }
+                    for message, raw in pairs
+                ]),
+            )
+            db.execute(
+                insert(MessageSource).values([
+                    {
+                        "message_id": message.id, "account_id": account_id,
+                        "source_db": source_db, "source_table": source_table,
+                        "source_generation": generation, "local_id": raw.local_id,
+                    }
+                    for message, raw in pairs
+                ]),
+            )
+            return [WriteResult("inserted", message.id) for message in messages]
+
+    return [upsert_message(db, account_id, conversation_id, raw) for raw in batch]

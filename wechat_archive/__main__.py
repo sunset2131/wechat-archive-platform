@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import multiprocessing
 import sys
 from pathlib import Path
@@ -12,6 +13,8 @@ from alembic.config import Config
 
 from .config import BASE_DIR, get_settings
 from .logging import setup_logging
+
+logger = logging.getLogger(__name__)
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -56,12 +59,42 @@ def run_web() -> None:
     )
 
 
-def _start_worker() -> multiprocessing.Process:
+def _start_worker(stop_event) -> multiprocessing.Process:
     from .worker.loop import run_worker
 
-    process = multiprocessing.Process(target=run_worker, name="wechat-archive-worker")
+    process = multiprocessing.Process(
+        target=run_worker, args=(stop_event,), name="wechat-archive-worker"
+    )
     process.start()
     return process
+
+
+def _stop_worker(
+    worker: multiprocessing.Process,
+    stop_event,
+    *,
+    graceful_timeout: float = 10,
+    terminate_timeout: float = 5,
+) -> None:
+    """Ask the worker to stop, then escalate if it does not exit in time."""
+    stop_event.set()
+    worker.join(timeout=graceful_timeout)
+    if not worker.is_alive():
+        return
+
+    logger.warning("工作进程未能正常退出，正在发送终止信号")
+    worker.terminate()
+    worker.join(timeout=terminate_timeout)
+    if not worker.is_alive():
+        return
+
+    kill = getattr(worker, "kill", None)
+    if kill is not None:
+        logger.error("工作进程未响应终止信号，正在强制结束")
+        kill()
+        worker.join(timeout=terminate_timeout)
+    if worker.is_alive():
+        logger.error("多次尝试后工作进程仍未退出")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -79,7 +112,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "db":
         if args.action == "upgrade":
             db_upgrade()
-            print("database upgraded")
+            print("数据库升级完成")
         return
 
     if args.web_only and args.worker_only:
@@ -93,13 +126,15 @@ def main(argv: list[str] | None = None) -> None:
 
     worker = None
     if not args.web_only:
-        worker = _start_worker()
+        stop_worker = multiprocessing.Event()
+        worker = _start_worker(stop_worker)
     try:
         run_web()
+    except KeyboardInterrupt:
+        logger.info("收到关闭请求")
     finally:
         if worker is not None:
-            worker.terminate()
-            worker.join(timeout=5)
+            _stop_worker(worker, stop_worker)
 
 
 if __name__ == "__main__":

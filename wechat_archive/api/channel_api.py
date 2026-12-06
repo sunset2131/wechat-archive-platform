@@ -3,17 +3,38 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..db.models import Channel, ChannelSource, Message
+from ..db.models import Channel, ChannelSource, MediaAsset, Message, MessageMedia
 from ..db.session import get_db
 from ..security import hash_token
+from ..archive.media import message_media_payloads, resolve_asset_path
 from .schemas import MessageOut
 
 router = APIRouter(prefix="/api/channel/v1")
+
+
+def _channel_message_payloads(db: Session, channel: Channel, rows: list[Message]) -> list[dict]:
+    media = message_media_payloads(db, [row.id for row in rows])
+    result = []
+    for row in rows:
+        payload = MessageOut.model_validate(row).model_dump()
+        entries = media.get(row.id, [])
+        for item in entries:
+            item["url"] = f"/api/channel/v1/media/{item['id']}" if item.get("asset_id") else None
+            item.pop("asset_id", None)
+        thumbnail = next((item for item in entries if item.get("variant") == "thumbnail"), None)
+        original = next((item for item in entries if item.get("variant") == "original"), None)
+        if thumbnail and original:
+            original["thumbnail_url"] = thumbnail.get("url")
+        payload["media"] = entries
+        result.append(payload)
+    return result
 
 
 def channel_from_token(
@@ -144,10 +165,57 @@ def messages(
     rows = rows[:limit]
     rows.reverse()
     return {
-        "messages": [MessageOut.model_validate(row) for row in rows],
+        "messages": _channel_message_payloads(db, channel, rows),
         "has_more": has_more,
         "next_before_id": rows[0].id if has_more and rows else None,
         "next_before_time": (
             rows[0].create_time.isoformat() if has_more and rows else None
         ),
     }
+
+
+@router.get("/media/{media_id}")
+def channel_media(
+    media_id: int,
+    request: Request,
+    channel: Channel = Depends(channel_from_token),
+    db: Session = Depends(get_db),
+):
+    token_hash = hash_token(request.headers.get("x-channel-token", ""))
+    asset = db.execute(
+        select(MediaAsset)
+        .join(MessageMedia, MessageMedia.asset_id == MediaAsset.id)
+        .join(Message, Message.id == MessageMedia.message_id)
+        .join(
+            ChannelSource,
+            (ChannelSource.conversation_id == Message.conversation_id)
+            & (ChannelSource.account_id == Message.account_id),
+        )
+        .join(Channel, Channel.id == ChannelSource.channel_id)
+        .where(
+            Channel.id == channel.id,
+            Channel.api_token_hash == token_hash,
+            Channel.share_main_port.is_(True),
+            ChannelSource.channel_id == channel.id,
+            MessageMedia.id == media_id,
+        )
+        .distinct()
+    ).scalar_one_or_none()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="media not found")
+    path = resolve_asset_path(asset)
+    if path is None:
+        raise HTTPException(status_code=404, detail="media not found")
+    etag = f'"{asset.sha256}"'
+    headers = {
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
+    }
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(
+        path,
+        media_type=asset.mime_type,
+        headers=headers,
+    )

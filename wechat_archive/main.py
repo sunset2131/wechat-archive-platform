@@ -16,7 +16,7 @@ from .config import BASE_DIR, get_settings
 from .db.session import session_scope
 from .logging import get_logger, setup_logging
 from .api.channel_api import router as channel_api_router
-from .api.channel_ports import ChannelPortManager
+from .api.channel_ports import ChannelPortManager, clear_removed_port_hints
 from .api.reader import router as reader_router
 from .api.routes import router as api_router
 from .services.bootstrap import ensure_bootstrap_data
@@ -95,14 +95,18 @@ async def lifespan(app: FastAPI):
     try:
         ensure_bootstrap_data()
     except Exception as exc:  # database may not be migrated yet
-        logger.warning("bootstrap skipped; run `wechat-archive db upgrade`: %s", exc)
+        logger.warning("跳过初始化数据创建，请先运行 `wechat-archive db upgrade`：%s", exc)
+    try:
+        clear_removed_port_hints()
+    except Exception as exc:
+        logger.warning("无法刷新已移除通道的端口状态：%s", exc)
     ports = None
     if settings.enable_channel_ports:
         ports = ChannelPortManager()
         try:
             ports.start()
         except Exception as exc:
-            logger.warning("channel port listeners failed: %s", exc)
+            logger.warning("通道端口监听器启动失败：%s", exc)
             ports.stop()
     app.state.channel_ports = ports
     yield
@@ -123,7 +127,7 @@ def create_app() -> FastAPI:
                 db.execute(text("SELECT 1"))
             return {"status": "ok", "database": "ok", "version": __version__}
         except Exception as exc:
-            logger.error("health check failed: %s", exc)
+            logger.error("健康检查失败：%s", exc)
             return JSONResponse(
                 status_code=503,
                 content={"status": "error", "database": "unavailable", "version": __version__},
@@ -134,7 +138,7 @@ def create_app() -> FastAPI:
         try:
             ready, version = _schema_status()
         except Exception as exc:
-            logger.error("readiness check failed: %s", exc)
+            logger.error("就绪状态检查失败：%s", exc)
             return JSONResponse(
                 status_code=503,
                 content={"status": "error", "ready": False, "version": __version__},

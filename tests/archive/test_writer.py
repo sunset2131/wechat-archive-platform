@@ -4,10 +4,10 @@ import hashlib
 import uuid
 from datetime import timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from wechat_archive.archive.cursors import advance_cursor, freeze_cursor, get_cursor
-from wechat_archive.archive.writer import upsert_message
+from wechat_archive.archive.writer import upsert_message, upsert_messages
 from wechat_archive.collector.reader import RawMessage
 from wechat_archive.db.models import Account, Conversation, Message, MessageSource
 
@@ -88,6 +88,30 @@ def test_insert_is_idempotent_and_sources_merge(db):
         .where(MessageSource.account_id == account_id)
     )
     assert sources == 2
+
+
+def test_batch_writes_and_replays_with_bounded_database_calls(db):
+    account_id, conversation_id = _account_conversation(db)
+    batch = [_raw(local_id=i, server_id=1000 + i) for i in range(1, 101)]
+    executed = []
+
+    def count_calls(conn, cursor, statement, parameters, context, executemany):
+        executed.append(statement)
+
+    conn = db.connection()
+    event.listen(conn, "before_cursor_execute", count_calls)
+    try:
+        rows = upsert_messages(db, account_id, conversation_id, batch)
+        assert len(rows) == 100 and all(row.status == "inserted" for row in rows)
+        assert len(executed) <= 8
+
+        executed.clear()
+        replayed = upsert_messages(db, account_id, conversation_id, batch)
+        assert [row.message_id for row in replayed] == [row.message_id for row in rows]
+        assert all(row.status == "existing" for row in replayed)
+        assert len(executed) <= 2
+    finally:
+        event.remove(conn, "before_cursor_execute", count_calls)
 
 
 def test_zero_server_id_dedupes_by_source_generation(db):

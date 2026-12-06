@@ -1,5 +1,27 @@
 export interface User { id: number; username: string }
 export interface Account { id: number; wxid: string; display_name: string }
+export interface ChannelApiAccess {
+  share_main_port: boolean;
+  main_port_ready: boolean;
+  main_port_path: string;
+  main_port_base: string | null;
+  main_port_uses_current_origin: boolean;
+  dedicated_enabled: boolean;
+  dedicated_port: number | null;
+  dedicated_state: string;
+  dedicated_base_url: string | null;
+  dedicated_host_is_placeholder: boolean;
+  bind_host: string;
+  loopback_only: boolean;
+  restart_required: boolean;
+  restart_hint: string | null;
+  error: string | null;
+}
+export interface ChannelDbAccess {
+  role: string | null;
+  schema_name: string;
+  views: string[];
+}
 export interface Channel {
   id: number; name: string; slug: string; description: string; account_id: number;
   enabled: boolean; interval_minutes: number; window_start: string | null; window_end: string | null;
@@ -7,6 +29,7 @@ export interface Channel {
   last_status: string | null; last_error: string | null; last_seen: number; last_inserted: number;
   consecutive_failures: number; api_port: number | null; api_status: string; api_error: string | null;
   share_main_port: boolean; whitelist_version: number; source_count: number;
+  api_access: ChannelApiAccess | null; db_access: ChannelDbAccess | null;
   api_token?: string; db_role?: string; db_password?: string;
 }
 export interface Conversation {
@@ -14,14 +37,65 @@ export interface Conversation {
   last_message_at: string | null; last_message_preview: string; unread_count: number;
   archived_count?: number; conversation_id?: number; last_known_name?: string;
 }
+export type MediaStatus =
+  | "available"
+  | "thumbnail_only"
+  | "not_downloaded"
+  | "needs_image_key"
+  | "needs_ffmpeg"
+  | "decode_failed"
+  | "unsupported_format"
+  | "too_large";
+
+export interface MessageMedia {
+  id: number;
+  kind?: string;
+  variant?: "original" | "thumbnail" | string;
+  status: MediaStatus | string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  width?: number | null;
+  height?: number | null;
+  sha256?: string | null;
+  url?: string | null;
+  thumbnail_url?: string | null;
+  error_summary?: string | null;
+  recovery_hint?: string | null;
+}
+
 export interface Message {
   id: number; server_id: string | null; create_time: string; sender_username: string;
   sender_display_name: string; is_self: boolean; msg_type: string; content_text: string;
   content_json: Record<string, unknown>;
+  media?: MessageMedia[];
+}
+
+export type MediaBackfillStatus =
+  | "pending"
+  | "running"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface MediaBackfillJob {
+  id: number;
+  channel_id: number;
+  status: MediaBackfillStatus | string;
+  total_messages: number;
+  processed_messages: number;
+  checkpoint_message_id: number | null;
+  status_counts?: Record<string, number>;
+  error?: string | null;
+  started_at?: string | null;
+  paused_at?: string | null;
+  finished_at?: string | null;
+  updated_at?: string | null;
+  created_at?: string | null;
 }
 export interface Run {
   id: number; channel_id: number; trigger_type: string; status: string;
-  started_at: string | null; finished_at: string | null; duration_ms: number | null;
+  started_at: string | null; finished_at: string | null; created_at: string; duration_ms: number | null;
   conversations_total: number; messages_seen: number; messages_inserted: number;
   messages_skipped: number; messages_in_scope: number; error: string | null; log_count: number;
 }
@@ -30,6 +104,9 @@ export interface NotificationSettings {
   enabled: boolean; smtp_host: string; smtp_port: number; smtp_tls: boolean;
   smtp_username: string; has_password: boolean; from_address: string; recipients: string;
   failure_threshold: number; cooldown_minutes: number; notify_on: string[];
+}
+export interface SnapshotPolicy {
+  allow_partial_snapshot: boolean;
 }
 export interface ApiToken {
   id: number; name: string; scopes: string[]; channel_id: number | null;

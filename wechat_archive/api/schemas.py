@@ -4,9 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime, time
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
+
+
+def _wall_time(value: time) -> time:
+    if value.tzinfo is not None:
+        raise ValueError("window times must be local times without a UTC offset")
+    return value
+
+
+WallTime = Annotated[time, AfterValidator(_wall_time)]
+Weekday = Annotated[int, Field(ge=1, le=7)]
 
 
 class LoginIn(BaseModel):
@@ -20,30 +30,58 @@ class ChannelCreate(BaseModel):
     account_id: int
     description: str = ""
     interval_minutes: int = Field(default=15, ge=1)
-    window_start: time | None = None
-    window_end: time | None = None
-    weekdays: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6, 7])
+    window_start: WallTime | None = None
+    window_end: WallTime | None = None
+    weekdays: list[Weekday] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6, 7])
     timezone: str = "Asia/Shanghai"
     enabled: bool = False
     notify_override: bool = False
-    share_main_port: bool = False
+    share_main_port: bool = True
     conversation_ids: list[int] = Field(default_factory=list)
     api_port: int | None = Field(default=None, ge=1, le=65535)
+    api_auto_port: bool = False
 
 
 class ChannelUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = None
     interval_minutes: int | None = Field(default=None, ge=1)
-    window_start: time | None = None
-    window_end: time | None = None
-    weekdays: list[int] | None = None
+    window_start: WallTime | None = None
+    window_end: WallTime | None = None
+    weekdays: list[Weekday] | None = None
     timezone: str | None = None
     enabled: bool | None = None
     notify_override: bool | None = None
     share_main_port: bool | None = None
     conversation_ids: list[int] | None = None
     api_port: int | None = Field(default=None, ge=1, le=65535)
+    api_auto_port: bool = False
+
+
+class ChannelApiAccess(BaseModel):
+    share_main_port: bool
+    main_port_ready: bool
+    main_port_path: str = "/api/channel/v1"
+    main_port_base: str | None = None
+    main_port_uses_current_origin: bool = False
+    dedicated_enabled: bool
+    dedicated_port: int | None = None
+    dedicated_state: str
+    dedicated_base_url: str | None = None
+    dedicated_host_is_placeholder: bool = False
+    bind_host: str = "127.0.0.1"
+    loopback_only: bool = False
+    restart_required: bool = False
+    restart_hint: str | None = None
+    error: str | None = None
+
+
+class ChannelDbAccess(BaseModel):
+    role: str | None = None
+    schema_name: str
+    views: list[str] = Field(
+        default_factory=lambda: ["v_messages", "v_sources", "v_message_media"]
+    )
 
 
 class ChannelOut(BaseModel):
@@ -72,6 +110,8 @@ class ChannelOut(BaseModel):
     share_main_port: bool = False
     whitelist_version: int
     source_count: int = 0
+    api_access: ChannelApiAccess | None = None
+    db_access: ChannelDbAccess | None = None
 
 
 class ChannelCreated(ChannelOut):
@@ -88,6 +128,7 @@ class ChannelRunOut(BaseModel):
     status: str
     started_at: datetime | None
     finished_at: datetime | None
+    created_at: datetime
     duration_ms: int | None
     conversations_total: int
     messages_seen: int
@@ -118,10 +159,52 @@ class MessageOut(BaseModel):
     msg_type: str
     content_text: str
     content_json: dict[str, Any]
+    media: list["MessageMediaOut"] = Field(default_factory=list)
 
     @field_serializer("server_id")
     def _serialize_server_id(self, value: Decimal | None):
         return str(value) if value is not None else None
+
+
+class MessageMediaOut(BaseModel):
+    id: int
+    kind: str = "image"
+    variant: str
+    status: str
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    width: int | None = None
+    height: int | None = None
+    sha256: str | None = None
+    url: str | None = None
+    thumbnail_url: str | None = None
+    error_summary: str | None = None
+    recovery_hint: str | None = None
+
+
+MessageOut.model_rebuild()
+
+
+class MediaBackfillOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    channel_id: int
+    status: str
+    total_messages: int
+    processed_messages: int
+    checkpoint_message_id: int | None
+    status_counts: dict[str, int]
+    error: str | None
+    started_at: datetime | None
+    paused_at: datetime | None
+    finished_at: datetime | None
+    updated_at: datetime
+    created_at: datetime
+
+
+class MediaBackfillIn(BaseModel):
+    retry_failed: bool = False
 
 
 class ContactOut(BaseModel):
@@ -175,6 +258,14 @@ class NotificationSettingsOut(BaseModel):
     failure_threshold: int
     cooldown_minutes: int
     notify_on: list[str]
+
+
+class SnapshotPolicyIn(BaseModel):
+    allow_partial_snapshot: bool
+
+
+class SnapshotPolicyOut(BaseModel):
+    allow_partial_snapshot: bool
 
 
 class ApiTokenIn(BaseModel):

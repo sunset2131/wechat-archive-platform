@@ -108,7 +108,7 @@ def find_archive_msg_db_keys(all_keys: dict[str, object]) -> list[str]:
 def normalize_source_db(rel_key: str) -> str:
     normalized = rel_key.replace("\\", "/").strip("/")
     if not normalized.startswith("message/"):
-        raise ValueError(f"not a message shard: {rel_key}")
+        raise ValueError(f"不是消息数据库分片：{rel_key}")
     return normalized.lower()
 
 
@@ -166,7 +166,7 @@ def find_message_tables(
     """Find the Msg_<md5> table in every shard, collecting errors."""
     table_name = "Msg_" + hashlib.md5(username.encode()).hexdigest()
     if not _is_safe_msg_table_name(table_name):
-        return [], [TableError("", f"unsafe table name for {username}")]
+        return [], [TableError("", f"会话表名称无效：{username}")]
 
     tables: list[TableInfo] = []
     errors: list[TableError] = []
@@ -189,7 +189,7 @@ def find_message_tables(
                     errors.append(
                         TableError(
                             normalized_db,
-                            f"missing required columns {', '.join(sorted(missing))}",
+                            f"缺少必需的数据列：{', '.join(sorted(missing))}",
                         )
                     )
                     continue
@@ -215,7 +215,7 @@ def find_message_tables(
 
 def count_at_or_below(table: TableInfo, local_id: int) -> int:
     if not _is_safe_msg_table_name(table.source_table):
-        raise ValueError(f"unsafe table name: {table.source_table}")
+        raise ValueError(f"数据表名称无效：{table.source_table}")
     with closing(sqlite3.connect(table.path)) as conn:
         return int(
             conn.execute(
@@ -246,7 +246,7 @@ def read_table_batch(
     display_name_fn: Callable[[str, dict[str, str]], str],
     self_username: str,
     id_to_username: dict[int, str] | None = None,
-) -> tuple[list[RawMessage], list[str]]:
+) -> tuple[list[RawMessage], list[TableError]]:
     """Read messages with local_id > after_local_id from one table."""
     messages: list[RawMessage] = []
     errors: list[TableError] = []
@@ -285,7 +285,7 @@ def read_table_batch(
             errors.append(
                 TableError(
                     table.source_db,
-                    f"{table.source_table} local_id={row[0]}: {exc}",
+                    f"数据表 {table.source_table}，本地消息编号={row[0]}：{exc}",
                 )
             )
     return messages, errors

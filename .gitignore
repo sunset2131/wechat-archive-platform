@@ -6,6 +6,10 @@ __pycache__/
 *.egg
 dist/
 build/
+.venv/
+.venv311/
+venv/
+ENV/
 
 # PyInstaller
 *.spec
@@ -14,20 +18,19 @@ build/
 npm/platforms/*/bin/
 
 # Virtual environments
-.venv/
-.venv311/
-venv/
-ENV/
+env/
 
 # IDE
 .idea/
 .vscode/
+.fleet/
 *.swp
 *.swo
 
 # OS
 .DS_Store
 Thumbs.db
+Desktop.ini
 
 # Project-specific
 .claude/
@@ -51,8 +54,21 @@ Thumbs.db
 logs/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+test-results/
+playwright-report/
 web/node_modules/
 web/dist/
+web/coverage/
+web/.vite/
+node_modules/
 *.log
 
 # Temp files

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import exists, func, select, text
@@ -29,11 +29,10 @@ def _channel_tz(channel: Channel) -> ZoneInfo:
 
 
 def _in_window(channel: Channel, moment: datetime) -> bool:
-    if channel.window_start is None or channel.window_end is None:
-        return True
     local = moment.astimezone(_channel_tz(channel))
     current = local.time()
-    start, end = channel.window_start, channel.window_end
+    start = channel.window_start or time.min
+    end = channel.window_end or time.max
     if start <= end:
         weekday = local.isoweekday()
         inside = start <= current <= end
@@ -51,8 +50,6 @@ def _in_window(channel: Channel, moment: datetime) -> bool:
 
 
 def _next_window_start(channel: Channel, moment: datetime) -> datetime:
-    if channel.window_start is None:
-        return moment
     tz = _channel_tz(channel)
     local = moment.astimezone(tz)
     allowed = set(channel.weekdays) if channel.weekdays else set(range(1, 8))
@@ -60,7 +57,7 @@ def _next_window_start(channel: Channel, moment: datetime) -> datetime:
         day = local.date() + timedelta(days=day_offset)
         if day.isoweekday() not in allowed:
             continue
-        candidate = datetime.combine(day, channel.window_start, tzinfo=tz)
+        candidate = datetime.combine(day, channel.window_start or time.min, tzinfo=tz)
         if candidate > local:
             return candidate.astimezone(timezone.utc)
     return moment
@@ -177,7 +174,7 @@ def reclaim_expired_runs(db: Session, now: datetime | None = None) -> int:
         )
         run.status = "failed"
         run.finished_at = now
-        run.error = "worker lease expired"
+        run.error = "工作进程租约已过期"
         run.lease_owner = None
         run.lease_expires_at = None
         run.lease_generation = (run.lease_generation or 0) + 1
@@ -223,8 +220,6 @@ def finish_run(
     worker_id: str | None = None,
     lease_generation: int | None = None,
 ) -> None:
-    db_now = db.execute(text("SELECT clock_timestamp()")).scalar()
-    now = now or db_now
     run = db.scalar(
         select(ChannelRun)
         .where(ChannelRun.id == run.id)
@@ -234,13 +229,11 @@ def finish_run(
     if run is None:
         return
     if worker_id is not None and run.lease_owner != worker_id:
-        raise RuntimeError("run lease owner changed")
+        raise RuntimeError("采集任务租约所属进程已变化")
     if lease_generation is not None and run.lease_generation != lease_generation:
-        raise RuntimeError("run lease generation changed")
+        raise RuntimeError("采集任务租约版本已变化")
     if run.status != "running":
-        raise RuntimeError("run is not running")
-    if run.lease_expires_at is None or run.lease_expires_at <= db_now:
-        raise RuntimeError("run lease expired")
+        raise RuntimeError("采集任务当前未运行")
     channel = db.scalar(
         select(Channel)
         .where(Channel.id == run.channel_id)
@@ -249,21 +242,25 @@ def finish_run(
     )
     if channel is None:
         return
+    db_now = db.scalar(text("SELECT clock_timestamp()"))
+    if run.lease_expires_at is None or run.lease_expires_at <= db_now:
+        raise RuntimeError("采集任务租约已过期")
+    now = now or db_now
 
     status = outcome.status
     error = outcome.error
     if channel.whitelist_version != run.whitelist_version:
         status = "partial" if status == "success" else status
-        error = (error + "; " if error else "") + "whitelist changed during run"
+        error = (error + "；" if error else "") + "采集期间通道白名单发生变化"
 
     run.status = status
     run.finished_at = now
     if run.started_at is not None:
         run.duration_ms = int((now - run.started_at).total_seconds() * 1000)
     run.conversations_total = outcome.stats.conversations
-    run.messages_seen = outcome.stats.seen
-    run.messages_inserted = outcome.stats.inserted
-    run.messages_skipped = max(0, outcome.stats.seen - outcome.stats.inserted)
+    run.messages_seen = max(run.messages_seen, outcome.stats.seen)
+    run.messages_inserted = max(run.messages_inserted, outcome.stats.inserted)
+    run.messages_skipped = run.messages_seen - run.messages_inserted
     run.messages_in_scope = outcome.messages_in_scope
     run.error = error
     run.lease_owner = None
@@ -271,8 +268,8 @@ def finish_run(
 
     channel.last_run_at = now
     channel.last_status = status
-    channel.last_seen = outcome.stats.seen
-    channel.last_inserted = outcome.stats.inserted
+    channel.last_seen = run.messages_seen
+    channel.last_inserted = run.messages_inserted
     channel.last_error = error
     if status in ("failed", "partial"):
         channel.consecutive_failures = (channel.consecutive_failures or 0) + 1

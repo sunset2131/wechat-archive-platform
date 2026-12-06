@@ -103,10 +103,63 @@ def test_unverified_wal_is_not_replayed_by_default(tmp_path):
     result = apply_wal(wal, copy1, None, encrypted=False)
     assert result.applied is False
     assert result.verified is False
+    assert result.coverage_uncertain is True
 
     result2 = apply_wal(wal, copy2, None, encrypted=False, allow_unverified=True)
     assert result2.applied is True
     assert result2.verified is False
+    assert result2.coverage_uncertain is True
+
+
+def test_corrupt_wal_frame_after_verified_commit_still_has_uncertain_coverage(tmp_path):
+    db = _make_synthetic_wal_db(tmp_path)
+    wal = db.with_name(db.name + "-wal")
+    data = wal.read_bytes()
+    extra_frame = bytearray(data[32 + 24 + 4096:])
+    extra_frame[16] ^= 1
+    wal.write_bytes(data + extra_frame)
+
+    with Snapshotter(encrypted=False, temp_root=tmp_path) as snapshotter:
+        snapshot = snapshotter.create("message/message_0.db", db)
+        assert snapshot.coverage_uncertain is True
+
+
+def test_reuses_unchanged_snapshot_and_removes_replaced_copy(tmp_path):
+    db = _make_synthetic_wal_db(tmp_path)
+    source_wal = db.with_name(db.name + "-wal")
+    with Snapshotter(encrypted=False, temp_root=tmp_path, reuse_unchanged=True) as snapshotter:
+        with snapshotter.run_scope():
+            first = snapshotter.create("message/message_0.db", db)
+        with snapshotter.run_scope():
+            same = snapshotter.create("message/message_0.db", db)
+            assert same.db_path == first.db_path
+        source_wal.unlink()
+        with snapshotter.run_scope():
+            second = snapshotter.create("message/message_0.db", db)
+            assert second.db_path != first.db_path
+            assert not first.temp_dir.exists()
+    assert not second.temp_dir.exists()
+
+
+def test_workspace_keeps_owned_directories_and_cleans_abandoned_ones(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from wechat_archive.collector.workspace import snapshot_workspace
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    past = time.time() - 120
+    with snapshot_workspace() as first:
+        orphan = first.parent / "run-orphan"
+        orphan.mkdir()
+        (orphan / ".active").write_bytes(b"\0")
+        os.utime(orphan, (past, past))
+        os.utime(first, (past, past))
+        with snapshot_workspace():
+            assert first.is_dir()
+            assert not orphan.exists()
+    assert not first.exists()
 
 
 def test_short_wal_is_rejected(tmp_path):
@@ -135,7 +188,7 @@ def test_exit_reports_cleanup_failure(tmp_path, monkeypatch):
         "cleanup",
         lambda self: (_ for _ in ()).throw(snapshot_module.SnapshotError("cleanup failed")),
     )
-    with pytest.raises(snapshot_module.SnapshotError, match="cleanup"):
+    with pytest.raises(snapshot_module.SnapshotError, match="清理"):
         with snapshot_module.Snapshotter(encrypted=False) as snapshotter:
             snapshotter._snapshots.append(fake)
             raise RuntimeError("read failed")

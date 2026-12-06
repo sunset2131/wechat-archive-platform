@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from contextlib import closing
 from datetime import datetime
 
@@ -288,9 +289,31 @@ def _resolve_media_path(db_dir, content, local_type, create_time_ts, chat_userna
                                     return os.path.join(file_dir, f), True
         return None, False
 
-    # 图片消息 (type 3): msg/attach/<hash>/YYYY-MM/Img/*.dat
+    # Images must be tied to the MD5 in this message. Selecting the first
+    # monthly attachment can silently return a different conversation image.
+    if base_type == 3:
+        root = _parse_xml_root(content)
+        image = root.find(".//img") if root is not None else None
+        md5_value = (image.get("md5") or "").strip().lower() if image is not None else ""
+        if not re.fullmatch(r"[0-9a-f]{32}", md5_value) or not chat_username:
+            return None, False
+        attach_dir = os.path.join(msg_dir, "attach")
+        talker_hash = hashlib.md5(chat_username.encode("utf-8")).hexdigest()
+        image_dir = os.path.join(attach_dir, talker_hash, date_prefix, "Img")
+        candidates = (
+            f"{md5_value}.dat",
+            f"{md5_value}_h.dat",
+            f"{md5_value}_t.dat",
+        )
+        for filename in candidates:
+            candidate = os.path.join(image_dir, filename)
+            if os.path.isfile(candidate):
+                return candidate, True
+        return None, False
+
+    # Video/voice messages may still use coarse monthly lookup.
     # 视频/语音消息: msg/video/YYYY-MM/ 或 msg/attach/
-    if base_type in (3, 34, 43):
+    if base_type in (34, 43):
         # 搜索 attach 目录下对应月份的文件
         attach_dir = os.path.join(msg_dir, "attach")
         if not os.path.isdir(attach_dir):
@@ -310,7 +333,7 @@ def _resolve_media_path(db_dir, content, local_type, create_time_ts, chat_userna
             if os.path.isdir(os.path.join(attach_dir, d))
         ]
 
-        sub_dir_name = "Img" if base_type == 3 else ("Video" if base_type == 43 else "Voice")
+        sub_dir_name = "Video" if base_type == 43 else "Voice"
 
         for d in search_dirs:
             sub = os.path.join(attach_dir, d, date_prefix, sub_dir_name)
@@ -569,16 +592,18 @@ def _page_ranked_entries(entries, limit, offset):
 
 # ---- 构建行 ----
 
-def _build_history_record(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
+def _build_history_record(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None, decoded_image_dir=None):
     local_id, server_id, local_type, create_time, real_sender_id, content, ct = row
     local_id = int(local_id)
     server_id = int(server_id or 0)
     local_type = int(local_type or 0)
+    base_type, _ = _split_msg_type(local_type)
     create_time = int(create_time)
     time_str = datetime.fromtimestamp(create_time).strftime('%Y-%m-%d %H:%M')
     content = decompress_content(content, ct)
     if content is None:
         content = '(无法解压)'
+    _, media_content = _parse_message_content(content, local_type, ctx['is_group'])
     sender, text = _format_message_text(
         local_id, local_type, content, ctx['is_group'], ctx['username'], ctx['display_name'], names, display_name_fn,
         db_dir=db_dir, create_time_ts=create_time, resolve_media=resolve_media,
@@ -589,7 +614,7 @@ def _build_history_record(row, ctx, names, id_to_username, display_name_fn, reso
     )
     sender_username = id_to_username.get(real_sender_id, '')
     line = f'[{time_str}] {sender_label}: {text}' if sender_label else f'[{time_str}] {text}'
-    return {
+    record = {
         'server_id': str(server_id) if server_id else None,
         'source_db': ctx.get('source_db'),
         'local_id': local_id,
@@ -602,6 +627,51 @@ def _build_history_record(row, ctx, names, id_to_username, display_name_fn, reso
         'msg_type': format_msg_type(local_type),
         'text': line,
     }
+    if resolve_media and base_type == 3 and db_dir:
+        try:
+            media_path, exists = _resolve_media_path(
+                db_dir, media_content, local_type, create_time, ctx.get('username')
+            )
+            if not exists or not media_path:
+                record['media'] = [{
+                    'kind': 'image',
+                    'status': 'not_downloaded',
+                    'source_available': False,
+                    'error': '微信尚未将该图片下载到本机，或消息没有可验证的本机图片文件。',
+                }]
+            else:
+                from wechat_archive.collector.media import decode_image, store_asset
+
+                image_keys_path = Path(decoded_image_dir) if decoded_image_dir else Path(db_dir).parent / 'decoded_images'
+                image_limit = int(os.environ.get('WECHAT_CLI_MAX_IMAGE_BYTES', 50 * 1024 * 1024))
+                decoded = decode_image(
+                    Path(media_path),
+                    max_bytes=image_limit,
+                    account_config=(Path.home() / '.config' / 'wxcli' / 'config.json'),
+                    wechat_root=Path(db_dir).parent,
+                )
+                if decoded.data:
+                    relative, mime, size, width, height = store_asset(
+                        decoded.data, image_keys_path, max_bytes=image_limit
+                    )
+                    record['media'] = [{
+                        'kind': 'image', 'status': 'available',
+                        'path': str(image_keys_path / relative), 'mime_type': mime,
+                        'size_bytes': size, 'width': width, 'height': height,
+                    }]
+                else:
+                    record['media'] = [{
+                        'kind': 'image', 'status': decoded.status,
+                        'source_available': True,
+                        'error': decoded.error_summary,
+                        'recovery_hint': decoded.recovery_hint,
+                    }]
+        except Exception as exc:
+            record['media'] = [{
+                'kind': 'image', 'status': 'decode_failed', 'source_available': False,
+                'error': type(exc).__name__,
+            }]
+    return record
 
 
 def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
@@ -657,7 +727,7 @@ def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolv
 
 # ---- 聊天记录查询 ----
 
-def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None, structured=False):
+def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None, structured=False, decoded_image_dir=None):
     collected = []
     failures = []
     candidate_limit = _candidate_page_size(limit, offset)
@@ -676,7 +746,7 @@ def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None
                     fetch_offset += len(rows)
                     for row in rows:
                         try:
-                            collected.append(_build_history_record(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir))
+                            collected.append(_build_history_record(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir, decoded_image_dir=decoded_image_dir))
                         except Exception as e:
                             failures.append(f"local_id={row[0]}: {e}")
                         if len(collected) - before >= candidate_limit:

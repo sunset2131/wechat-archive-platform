@@ -82,6 +82,6 @@ def notify_failure(
     except Exception as exc:
         event.status = "failed"
         event.error = str(exc)
-        logger.warning("notification failed: %s", exc)
+        logger.warning("发送运行失败通知时出错：%s", exc)
     db.flush()
     return event

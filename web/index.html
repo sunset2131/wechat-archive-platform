@@ -1,9 +1,24 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="wechat">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>微信归档</title>
+    <title>微信归档 · Archive Studio</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("wa-theme") || "system";
+          var dark =
+            pref === "dark" ||
+            (pref === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+        } catch (e) {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

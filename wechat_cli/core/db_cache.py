@@ -100,7 +100,7 @@ class DBCache:
                 # 缓存有效，直接返回
                 get_time = time.time() - get_start
                 if get_time > 0.3:
-                    print(f"[缓存] {rel_key}: 复用 ({get_time:.2f}s)")
+                    print(f"[缓存] {rel_key}：复用缓存（{get_time:.2f} 秒）")
                 return c_path
 
         # 需要解密
@@ -112,7 +112,7 @@ class DBCache:
             decrypt_wal(wal_path, tmp_path, enc_key)
         decrypt_time = time.time() - decrypt_start
         
-        print(f"[解密] {rel_key}: {decrypt_time:.2f}s")
+        print(f"[解密] {rel_key}：耗时 {decrypt_time:.2f} 秒")
         
         self._cache[rel_key] = (db_mtime, wal_mtime, tmp_path)
         self._save_persistent_cache()
