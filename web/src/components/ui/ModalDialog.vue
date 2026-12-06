@@ -167,8 +167,9 @@ defineExpose({
   <dialog
     ref="dialogRef"
     tabindex="-1"
-    class="outline-none"
+    class="m3-modal-dialog outline-none"
     :class="[variantClasses, dialogClass]"
+    :data-variant="variant"
     :aria-label="ariaLabel"
     :aria-labelledby="ariaLabelledby"
     :aria-describedby="ariaDescribedby"

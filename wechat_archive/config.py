@@ -17,6 +17,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = BASE_DIR / ".env"
 
 
+def validate_admin_password(value: str) -> str:
+    try:
+        byte_length = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("密码必须是有效的 Unicode 文本") from None
+    if len(value) < 8 or byte_length > 72:
+        raise ValueError("密码至少需要 8 个字符，且不能超过 72 个 UTF-8 字节")
+    if "CHANGE_ME" in value or value.lower() in {"password", "admin", "admin123", "12345678"}:
+        raise ValueError("请使用强密码，避免默认值和模板占位符")
+    return value
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(DEFAULT_ENV_FILE),
@@ -118,11 +130,7 @@ class Settings(BaseSettings):
     @field_validator("admin_password")
     @classmethod
     def _validate_admin_password(cls, value: str) -> str:
-        if "CHANGE_ME" in value:
-            raise ValueError("ARCHIVE_ADMIN_PASSWORD still contains the template placeholder")
-        if value.lower() in {"password", "admin", "admin123", "12345678"}:
-            raise ValueError("ARCHIVE_ADMIN_PASSWORD is too weak")
-        return value
+        return validate_admin_password(value)
 
     @field_validator("channel_public_url")
     @classmethod

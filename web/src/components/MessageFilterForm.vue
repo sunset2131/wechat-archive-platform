@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { AlertCircle, Clock } from "lucide-vue-next";
+import { validateDateTimeInZone } from "../dateTimePicker";
 import {
   CUSTOM_BASE_TYPE_SENTINEL,
   MESSAGE_BASE_TYPE_OPTIONS,
@@ -8,7 +9,8 @@ import {
   type MessageFilterDraft,
   type SenderSuggestion,
 } from "../messageFilters";
-import { localDateTimeToZonedIso, safeTimeZone, timeZoneDisplayLabel } from "../time";
+import { safeTimeZone, timeZoneDisplayLabel } from "../time";
+import M3DateTimeField from "./ui/M3DateTimeField.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -61,13 +63,27 @@ const selectBaseTypeValue = computed(() => {
 
 const startPreview = computed(() => {
   if (!props.modelValue.start_time.trim()) return null;
-  return localDateTimeToZonedIso(props.modelValue.start_time, resolvedTimeZone.value);
+  return validateDateTimeInZone(props.modelValue.start_time, resolvedTimeZone.value);
 });
 
 const endPreview = computed(() => {
   if (!props.modelValue.end_time.trim()) return null;
-  return localDateTimeToZonedIso(props.modelValue.end_time, resolvedTimeZone.value);
+  return validateDateTimeInZone(props.modelValue.end_time, resolvedTimeZone.value);
 });
+
+const liveRangeError = computed(() => {
+  const s = startPreview.value;
+  const e = endPreview.value;
+  if (!s || !e || !s.ok || !e.ok || s.empty || e.empty) return "";
+  const startMs = Date.parse(s.iso);
+  const endMs = Date.parse(e.iso);
+  if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && startMs >= endMs) {
+    return "结束时间必须晚于开始时间（开始时间含边界，结束时间不含边界）";
+  }
+  return "";
+});
+
+const effectiveValidationError = computed(() => props.validationError || liveRangeError.value);
 
 function updateField<K extends keyof MessageFilterDraft>(key: K, value: MessageFilterDraft[K]) {
   emit("update:modelValue", {
@@ -204,16 +220,21 @@ const senderDatalistId = computed(() => `${props.idPrefix}-sender-suggestions`);
           >
             开始时间（含边界 &ge;）
           </label>
-          <input
+          <M3DateTimeField
             :id="`${idPrefix}-start`"
-            type="datetime-local"
-            class="md-input-sm font-mono text-[12.5px]"
-            :value="modelValue.start_time"
+            :model-value="modelValue.start_time"
+            :timezone="resolvedTimeZone"
+            label="开始时间（含边界 ≥）"
+            placeholder="YYYY-MM-DD HH:mm"
             :disabled="disabled"
-            @input="updateField('start_time', ($event.target as HTMLInputElement).value)"
+            :invalid="Boolean((startPreview && !startPreview.ok) || liveRangeError)"
+            :aria-describedby="startPreview ? `${idPrefix}-start-hint` : undefined"
+            @update:model-value="updateField('start_time', $event)"
           />
           <div
             v-if="startPreview"
+            :id="`${idPrefix}-start-hint`"
+            :role="startPreview.ok ? undefined : 'alert'"
             class="truncate font-mono text-[10.5px]"
             :class="startPreview.ok ? 'text-on-surface-variant' : 'text-error'"
           >
@@ -228,16 +249,21 @@ const senderDatalistId = computed(() => `${props.idPrefix}-sender-suggestions`);
           >
             结束时间（不含边界 &lt;）
           </label>
-          <input
+          <M3DateTimeField
             :id="`${idPrefix}-end`"
-            type="datetime-local"
-            class="md-input-sm font-mono text-[12.5px]"
-            :value="modelValue.end_time"
+            :model-value="modelValue.end_time"
+            :timezone="resolvedTimeZone"
+            label="结束时间（不含边界 <）"
+            placeholder="YYYY-MM-DD HH:mm"
             :disabled="disabled"
-            @input="updateField('end_time', ($event.target as HTMLInputElement).value)"
+            :invalid="Boolean((endPreview && !endPreview.ok) || liveRangeError)"
+            :aria-describedby="endPreview ? `${idPrefix}-end-hint` : undefined"
+            @update:model-value="updateField('end_time', $event)"
           />
           <div
             v-if="endPreview"
+            :id="`${idPrefix}-end-hint`"
+            :role="endPreview.ok ? undefined : 'alert'"
             class="truncate font-mono text-[10.5px]"
             :class="endPreview.ok ? 'text-on-surface-variant' : 'text-error'"
           >
@@ -247,18 +273,18 @@ const senderDatalistId = computed(() => `${props.idPrefix}-sender-suggestions`);
       </div>
 
       <p class="mt-2 text-[11px] text-on-surface-variant/85">
-        以上日期时间固定按通道时区 <span class="font-mono font-semibold text-on-surface">{{ resolvedTimeZone }}</span> 换算为带明确时区偏移的 ISO 8601 时间戳，不会随本机浏览器时区悄悄偏移；留空项自动省略。
+        以上日期时间固定按通道时区 <span class="font-mono font-semibold text-on-surface">{{ resolvedTimeZone }}</span> 换算为带明确时区偏移的 ISO 8601 时间戳，不会随本机浏览器时区悄悄偏移；可直接输入或使用选择器，留空项自动省略。
       </p>
     </div>
 
     <!-- Validation Error -->
     <div
-      v-if="validationError"
+      v-if="effectiveValidationError"
       role="alert"
       class="flex items-start gap-2 rounded-[14px] bg-error-container px-3.5 py-2 text-[12px] font-medium text-on-error-container"
     >
       <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{{ validationError }}</span>
+      <span>{{ effectiveValidationError }}</span>
     </div>
   </div>
 </template>

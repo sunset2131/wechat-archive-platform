@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { RouterLink, RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded } from "vue-router";
 import {
   Activity,
   Archive,
@@ -19,6 +19,8 @@ import {
 import { useAuth } from "../stores/auth";
 import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
+import { closeAllTransientOverlays } from "../modal";
+import { clearElementInert, markElementInert, resolveRouteViewKey } from "../motion";
 import ThemeMenuPopover from "../components/ui/ThemeMenuPopover.vue";
 
 const auth = useAuth();
@@ -31,6 +33,7 @@ const userMenuOpen = ref(false);
 const userMenuRef = ref<HTMLElement | null>(null);
 const mobileUserMenuOpen = ref(false);
 const mobileUserMenuRef = ref<HTMLElement | null>(null);
+const mainViewportRef = ref<HTMLElement | null>(null);
 
 const navItems = [
   { to: "/dashboard", label: "总览", shortLabel: "总览", icon: LayoutDashboard },
@@ -40,6 +43,34 @@ const navItems = [
 ];
 
 const isFullHeight = computed(() => Boolean(route.meta.fullHeight));
+
+function viewKeyForRoute(targetRoute: RouteLocationNormalizedLoaded): string {
+  return resolveRouteViewKey({
+    path: targetRoute.path,
+    matchedPath: targetRoute.matched[targetRoute.matched.length - 1]?.path,
+    viewKey: targetRoute.meta.viewKey,
+  });
+}
+
+const currentViewKey = computed(() => viewKeyForRoute(route));
+
+watch(currentViewKey, () => {
+  userMenuOpen.value = false;
+  mobileUserMenuOpen.value = false;
+  closeAllTransientOverlays({ restoreFocus: false });
+  if (mainViewportRef.value) {
+    mainViewportRef.value.scrollTop = 0;
+  }
+});
+
+function onPageBeforeLeave(el: Element) {
+  closeAllTransientOverlays({ restoreFocus: false });
+  markElementInert(el);
+}
+
+function onPageEnter(el: Element) {
+  clearElementInert(el);
+}
 
 const pinnedChannels = computed(() => workspace.favoriteChannels);
 
@@ -461,10 +492,24 @@ onUnmounted(() => {
 
       <!-- Active View Viewport -->
       <main
+        ref="mainViewportRef"
         class="min-h-0 flex-1"
         :class="isFullHeight ? 'overflow-hidden' : 'overflow-y-auto scroll-thin'"
       >
-        <RouterView />
+        <RouterView v-slot="{ Component, route: viewRoute }">
+          <Transition
+            name="m3-page"
+            mode="out-in"
+            @before-leave="onPageBeforeLeave"
+            @enter="onPageEnter"
+          >
+            <component
+              :is="Component"
+              v-if="Component"
+              :key="viewKeyForRoute(viewRoute)"
+            />
+          </Transition>
+        </RouterView>
       </main>
 
       <!-- Mobile M3 Bottom Navigation Bar -->

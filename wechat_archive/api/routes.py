@@ -9,12 +9,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..config import get_settings
+from ..config import get_settings, validate_admin_password
 from ..db.models import (
     Account,
     AdminUser,
@@ -34,7 +34,7 @@ from ..db.models import (
     RunLog,
 )
 from ..db.session import get_db
-from ..security import encrypt_secret, generate_token, hash_token
+from ..security import encrypt_secret, generate_token, hash_password, hash_token, verify_password
 from ..collector.snapshot import Snapshotter
 from ..archive.metadata import sync_metadata
 from ..archive.service import discover_account_paths, snapshot_metadata_sources
@@ -54,6 +54,7 @@ from .channel_access import ChannelApiAccessState, describe_channel_access
 from .channel_ports import get_listener_state
 from .message_filters import ArchiveFilters
 from .schemas import (
+    AdminPasswordChangeIn,
     ApiTokenIn,
     ApiTokenOut,
     ChannelApiAccess,
@@ -282,9 +283,43 @@ def login(payload: LoginIn, request: Request, response: Response, db: Session = 
 def logout(
     response: Response,
     db: Session = Depends(get_db),
-    user=Depends(require_admin),
+    user: AdminUser = Depends(require_admin),
 ):
-    user.session_version = (user.session_version or 0) + 1
+    _invalidate_admin_sessions(db, user)
+    db.commit()
+    clear_session_cookies(response)
+    return {"ok": True}
+
+
+def _invalidate_admin_sessions(db: Session, user: AdminUser, **changes: str) -> bool:
+    updated = db.execute(
+        update(AdminUser)
+        .where(AdminUser.id == user.id, AdminUser.session_version == user.session_version)
+        .values(session_version=AdminUser.session_version + 1, **changes)
+        .returning(AdminUser.id)
+    ).scalar_one_or_none()
+    return updated is not None
+
+
+@router.put("/auth/password")
+def change_admin_password(
+    payload: AdminPasswordChangeIn,
+    response: Response,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_admin),
+):
+    if not verify_password(payload.current_password.get_secret_value(), user.password_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+
+    try:
+        new_password = validate_admin_password(payload.new_password.get_secret_value())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if verify_password(new_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="新密码必须与当前密码不同")
+
+    if not _invalidate_admin_sessions(db, user, password_hash=hash_password(new_password)):
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
     db.commit()
     clear_session_cookies(response)
     return {"ok": True}

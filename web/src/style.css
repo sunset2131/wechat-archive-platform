@@ -597,6 +597,305 @@
   transform: translateY(6px) scale(0.96);
 }
 
+/* M3 Fade-Through: Main Navigation Page Transitions */
+.m3-page-enter-active {
+  transition:
+    opacity 190ms var(--md-motion-effects),
+    transform 220ms var(--md-motion-standard);
+}
+.m3-page-leave-active {
+  transition: opacity 100ms var(--md-motion-effects);
+  pointer-events: none !important;
+}
+.m3-page-enter-from {
+  opacity: 0;
+  transform: translateY(8px) scale(0.994);
+}
+.m3-page-leave-to {
+  opacity: 0;
+}
+
+/* M3 Fade-Through (neutral fallback) */
+.m3-fade-through-enter-active {
+  transition: opacity 160ms var(--md-motion-effects);
+}
+.m3-fade-through-leave-active {
+  transition: opacity 95ms var(--md-motion-effects);
+  pointer-events: none !important;
+}
+.m3-fade-through-enter-from,
+.m3-fade-through-leave-to {
+  opacity: 0;
+}
+
+/* M3 Shared Axis X: Channel Workspace Tabs */
+.m3-axis-x-forward-enter-active,
+.m3-axis-x-backward-enter-active {
+  transition:
+    opacity 180ms var(--md-motion-effects),
+    transform 210ms var(--md-motion-standard);
+}
+.m3-axis-x-forward-leave-active,
+.m3-axis-x-backward-leave-active {
+  transition:
+    opacity 100ms var(--md-motion-effects),
+    transform 100ms var(--md-motion-standard);
+  pointer-events: none !important;
+  user-select: none;
+}
+.m3-axis-x-forward-enter-from {
+  opacity: 0;
+  transform: translateX(12px);
+}
+.m3-axis-x-forward-leave-to {
+  opacity: 0;
+  transform: translateX(-8px);
+}
+.m3-axis-x-backward-enter-from {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+.m3-axis-x-backward-leave-to {
+  opacity: 0;
+  transform: translateX(8px);
+}
+
+/* M3 Shared Axis Y: Settings Navigation Panels */
+.m3-axis-y-forward-enter-active,
+.m3-axis-y-backward-enter-active {
+  transition:
+    opacity 180ms var(--md-motion-effects),
+    transform 210ms var(--md-motion-standard);
+}
+.m3-axis-y-forward-leave-active,
+.m3-axis-y-backward-leave-active {
+  transition:
+    opacity 100ms var(--md-motion-effects),
+    transform 100ms var(--md-motion-standard);
+  pointer-events: none !important;
+  user-select: none;
+}
+.m3-axis-y-forward-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+.m3-axis-y-forward-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.m3-axis-y-backward-enter-from {
+  opacity: 0;
+  transform: translateY(-10px);
+}
+.m3-axis-y-backward-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* M3 Collapsible Panels & Utility Strips (Filter Bar, Backfill Strip, Inline Config) */
+.m3-panel-reveal-enter-active {
+  transition:
+    opacity 170ms var(--md-motion-effects),
+    transform 200ms var(--md-motion-standard);
+}
+.m3-panel-reveal-leave-active {
+  transition:
+    opacity 120ms var(--md-motion-effects),
+    transform 120ms var(--md-motion-standard);
+  pointer-events: none !important;
+}
+.m3-panel-reveal-enter-from {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.m3-panel-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* M3 Right Side Inspector Sheet */
+.m3-side-sheet-right-enter-active {
+  transition:
+    opacity 180ms var(--md-motion-effects),
+    transform 210ms var(--md-motion-standard);
+}
+.m3-side-sheet-right-leave-active {
+  transition:
+    opacity 130ms var(--md-motion-effects),
+    transform 130ms var(--md-motion-standard);
+  pointer-events: none !important;
+}
+.m3-side-sheet-right-enter-from {
+  opacity: 0;
+  transform: translateX(16px);
+}
+.m3-side-sheet-right-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+/* M3 Date Picker Calendar Month Shared-Axis X */
+.m3-cal-next-enter-active,
+.m3-cal-prev-enter-active {
+  transition:
+    opacity 165ms var(--md-motion-effects),
+    transform 185ms var(--md-motion-standard);
+}
+.m3-cal-next-leave-active,
+.m3-cal-prev-leave-active {
+  transition:
+    opacity 90ms var(--md-motion-effects),
+    transform 90ms var(--md-motion-standard);
+  pointer-events: none;
+}
+.m3-cal-next-enter-from {
+  opacity: 0;
+  transform: translateX(16px);
+}
+.m3-cal-next-leave-to {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+.m3-cal-prev-enter-from {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+.m3-cal-prev-leave-to {
+  opacity: 0;
+  transform: translateX(14px);
+}
+
+/* M3 Date Picker Sub-View Swap (Day Grid <-> Year/Month Selector) */
+.m3-picker-view-enter-active {
+  transition:
+    opacity 160ms var(--md-motion-effects),
+    transform 175ms var(--md-motion-standard);
+}
+.m3-picker-view-leave-active {
+  transition:
+    opacity 100ms var(--md-motion-effects),
+    transform 100ms var(--md-motion-standard);
+  pointer-events: none;
+}
+.m3-picker-view-enter-from,
+.m3-picker-view-leave-to {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+/* Native Top-Layer Dialog Motion for M3 Date/Time Pickers */
+dialog.m3-picker-dialog {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+  transition:
+    opacity 140ms var(--md-motion-effects),
+    transform 150ms var(--md-motion-standard),
+    overlay 150ms allow-discrete,
+    display 150ms allow-discrete;
+}
+dialog.m3-picker-dialog[data-placement="top"] {
+  transform: translateY(6px) scale(0.97);
+}
+dialog.m3-picker-dialog[data-placement="center"] {
+  transform: translateY(10px) scale(0.95);
+}
+dialog.m3-picker-dialog:not([open]) {
+  pointer-events: none;
+}
+dialog.m3-picker-dialog[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 180ms var(--md-motion-effects),
+    transform 220ms var(--md-motion-spatial),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+dialog.m3-picker-dialog::backdrop {
+  opacity: 0;
+  transition:
+    opacity 150ms var(--md-motion-effects),
+    overlay 150ms allow-discrete,
+    display 150ms allow-discrete;
+}
+dialog.m3-picker-dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.m3-picker-dialog[open] {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  dialog.m3-picker-dialog[open][data-placement="top"] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  dialog.m3-picker-dialog[open][data-placement="center"] {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  dialog.m3-picker-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Native ModalDialog Entrance Motion (non-blocking synchronous close) */
+@keyframes m3-modal-center-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes m3-modal-sheet-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes m3-modal-fullscreen-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes m3-backdrop-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+dialog.m3-modal-dialog[open][data-variant="center"] {
+  animation: m3-modal-center-in 210ms var(--md-motion-spatial) both;
+}
+dialog.m3-modal-dialog[open][data-variant="sheet-left"] {
+  animation: m3-modal-sheet-left-in 210ms var(--md-motion-standard) both;
+}
+dialog.m3-modal-dialog[open][data-variant="fullscreen"] {
+  animation: m3-modal-fullscreen-in 200ms var(--md-motion-standard) both;
+}
+dialog.m3-modal-dialog[open]::backdrop {
+  animation: m3-backdrop-fade-in 170ms var(--md-motion-effects) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m3-wave-animate,
   .m3-indeterminate-animate {
@@ -605,7 +904,37 @@
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .m3-page-enter-from,
+  .m3-axis-x-forward-enter-from,
+  .m3-axis-x-forward-leave-to,
+  .m3-axis-x-backward-enter-from,
+  .m3-axis-x-backward-leave-to,
+  .m3-axis-y-forward-enter-from,
+  .m3-axis-y-forward-leave-to,
+  .m3-axis-y-backward-enter-from,
+  .m3-axis-y-backward-leave-to,
+  .m3-panel-reveal-enter-from,
+  .m3-panel-reveal-leave-to,
+  .m3-side-sheet-right-enter-from,
+  .m3-side-sheet-right-leave-to,
+  .m3-cal-next-enter-from,
+  .m3-cal-next-leave-to,
+  .m3-cal-prev-enter-from,
+  .m3-cal-prev-leave-to,
+  .m3-picker-view-enter-from,
+  .m3-picker-view-leave-to,
+  dialog.m3-picker-dialog,
+  dialog.m3-picker-dialog[open] {
+    transform: none !important;
+    transition: none !important;
+  }
+  dialog.m3-modal-dialog[open],
+  dialog.m3-modal-dialog[open]::backdrop {
+    animation: none !important;
   }
 }

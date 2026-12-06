@@ -56,6 +56,8 @@ import {
   type SenderSuggestion,
 } from "../messageFilters";
 import { copyText } from "../clipboard";
+import { closeAllTransientOverlays } from "../modal";
+import { clearElementInert, markElementInert } from "../motion";
 import { formatAbsolute, formatClock } from "../time";
 import { useUi } from "../stores/ui";
 import {
@@ -215,7 +217,25 @@ function closeLightbox() {
 
 function toggleFilterPanel() {
   filterValidationError.value = "";
+  if (filterOpen.value) {
+    closeAllTransientOverlays({ restoreFocus: false });
+  }
   filterOpen.value = !filterOpen.value;
+}
+
+function closeFilterPanel() {
+  closeAllTransientOverlays({ restoreFocus: false });
+  filterOpen.value = false;
+}
+
+function onFilterPanelBeforeLeave(el: Element) {
+  closeAllTransientOverlays({ restoreFocus: false });
+  markElementInert(el);
+}
+
+function closeOverlays() {
+  closeLightbox();
+  closeAllTransientOverlays({ restoreFocus: false });
 }
 
 function emitFiltersChange() {
@@ -519,6 +539,7 @@ async function load() {
 }
 
 function resetFiltersAndLoad() {
+  closeAllTransientOverlays({ restoreFocus: false });
   filterDraft.value = createEmptyFilterDraft();
   appliedDraft.value = createEmptyFilterDraft();
   appliedFilters.value = {};
@@ -543,6 +564,9 @@ function applyArchiveFilters() {
 
 function clearArchiveFilters(closePanel = false) {
   const hadActive = hasActiveFilters.value;
+  if (closePanel) {
+    closeAllTransientOverlays({ restoreFocus: false });
+  }
   filterDraft.value = createEmptyFilterDraft();
   appliedDraft.value = createEmptyFilterDraft();
   appliedFilters.value = {};
@@ -729,6 +753,7 @@ onUnmounted(() => {
 
 defineExpose({
   reload: load,
+  closeOverlays,
   getActiveFilterState: () => ({
     draft: cloneFilterDraft(appliedDraft.value),
     filters: { ...appliedFilters.value },
@@ -811,100 +836,108 @@ defineExpose({
     </div>
 
     <!-- Collapsible Server-Side Archive Filter Panel -->
-    <form
-      v-if="conversation && filterOpen"
-      id="chat-archive-filter-panel"
-      class="shrink-0 border-b border-outline-variant/55 bg-surface-low px-4 py-3.5 sm:px-5"
-      @submit.prevent="applyArchiveFilters"
+    <Transition
+      name="m3-panel-reveal"
+      @before-leave="onFilterPanelBeforeLeave"
+      @enter="clearElementInert"
     >
-      <MessageFilterForm
-        :model-value="filterDraft"
-        :timezone="timezone"
-        :sender-suggestions="senderSuggestions"
-        :disabled="initialLoading"
-        :validation-error="filterValidationError"
-        compact
-        id-prefix="chat-archive-filter"
-        @update:model-value="updateFilterDraft"
-      />
-      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[11.5px] text-on-surface-variant">
-          服务端逐页返回全部匹配归档；切换条件将重置游标与滚动位置。
-        </span>
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            v-if="hasDraftOrAppliedFilters"
-            type="button"
-            class="md-btn-text md-btn-sm"
-            :disabled="initialLoading"
-            @click="clearArchiveFilters(false)"
+      <form
+        v-if="conversation && filterOpen"
+        id="chat-archive-filter-panel"
+        class="shrink-0 border-b border-outline-variant/55 bg-surface-low px-4 py-3.5 sm:px-5"
+        @submit.prevent="applyArchiveFilters"
+      >
+        <MessageFilterForm
+          :model-value="filterDraft"
+          :timezone="timezone"
+          :sender-suggestions="senderSuggestions"
+          :disabled="initialLoading"
+          :validation-error="filterValidationError"
+          compact
+          id-prefix="chat-archive-filter"
+          @update:model-value="updateFilterDraft"
+        />
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[11.5px] text-on-surface-variant">
+            服务端逐页返回全部匹配归档；切换条件将重置游标与滚动位置。
+          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="hasDraftOrAppliedFilters"
+              type="button"
+              class="md-btn-text md-btn-sm"
+              :disabled="initialLoading"
+              @click="clearArchiveFilters(false)"
+            >
+              清除筛选
+            </button>
+            <button
+              type="button"
+              class="md-btn-subtle md-btn-sm"
+              @click="closeFilterPanel"
+            >
+              收起
+            </button>
+            <button
+              type="submit"
+              class="md-btn-filled md-btn-sm"
+              :disabled="initialLoading"
+            >
+              <Filter class="h-3.5 w-3.5" />
+              应用筛选
+            </button>
+          </div>
+        </div>
+      </form>
+    </Transition>
+
+    <!-- Active Server-Side Filter Summary Banner -->
+    <Transition name="m3-panel-reveal" @before-leave="markElementInert" @enter="clearElementInert">
+      <div
+        v-if="conversation && hasActiveFilters"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-secondary-container/75 px-4 py-2 text-[12px] text-on-secondary-container sm:px-5"
+      >
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span class="font-semibold">已启用服务端归档筛选：</span>
+          <span
+            v-for="badge in activeFilterBadges"
+            :key="badge.key"
+            class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-0.5 text-[11px] font-medium text-on-surface shadow-m3-1"
           >
-            清除筛选
+            <span class="text-on-surface-variant">{{ badge.label }}:</span>
+            <span class="max-w-[180px] truncate font-mono">{{ badge.value }}</span>
+            <button
+              type="button"
+              class="ml-0.5 rounded-full p-0.5 text-on-surface-variant hover:bg-on-surface/10 hover:text-on-surface"
+              :aria-label="`移除筛选条件 ${badge.label}`"
+              @click="removeFilterCriterion(badge.key)"
+            >
+              <X class="h-3 w-3" />
+            </button>
+          </span>
+          <span class="tabular text-[11.5px] opacity-80">
+            （当前已载入 {{ messages.length.toLocaleString() }} 条{{ hasMore ? "，上滑可继续翻页" : "" }}）
+          </span>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-1 text-[11.5px] font-semibold text-primary transition-colors hover:bg-surface-lowest"
+            @click="emit('open-export')"
+          >
+            <Download class="h-3 w-3" />
+            导出此筛选范围
           </button>
           <button
             type="button"
-            class="md-btn-subtle md-btn-sm"
-            @click="filterOpen = false"
+            class="font-bold text-primary hover:underline"
+            @click="clearArchiveFilters(true)"
           >
-            收起
-          </button>
-          <button
-            type="submit"
-            class="md-btn-filled md-btn-sm"
-            :disabled="initialLoading"
-          >
-            <Filter class="h-3.5 w-3.5" />
-            应用筛选
+            清除全部
           </button>
         </div>
       </div>
-    </form>
-
-    <!-- Active Server-Side Filter Summary Banner -->
-    <div
-      v-if="conversation && hasActiveFilters"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-secondary-container/75 px-4 py-2 text-[12px] text-on-secondary-container sm:px-5"
-    >
-      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span class="font-semibold">已启用服务端归档筛选：</span>
-        <span
-          v-for="badge in activeFilterBadges"
-          :key="badge.key"
-          class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-0.5 text-[11px] font-medium text-on-surface shadow-m3-1"
-        >
-          <span class="text-on-surface-variant">{{ badge.label }}:</span>
-          <span class="max-w-[180px] truncate font-mono">{{ badge.value }}</span>
-          <button
-            type="button"
-            class="ml-0.5 rounded-full p-0.5 text-on-surface-variant hover:bg-on-surface/10 hover:text-on-surface"
-            :aria-label="`移除筛选条件 ${badge.label}`"
-            @click="removeFilterCriterion(badge.key)"
-          >
-            <X class="h-3 w-3" />
-          </button>
-        </span>
-        <span class="tabular text-[11.5px] opacity-80">
-          （当前已载入 {{ messages.length.toLocaleString() }} 条{{ hasMore ? "，上滑可继续翻页" : "" }}）
-        </span>
-      </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded-full bg-surface-lowest/90 px-2.5 py-1 text-[11.5px] font-semibold text-primary transition-colors hover:bg-surface-lowest"
-          @click="emit('open-export')"
-        >
-          <Download class="h-3 w-3" />
-          导出此筛选范围
-        </button>
-        <button
-          type="button"
-          class="font-bold text-primary hover:underline"
-          @click="clearArchiveFilters(true)"
-        >
-          清除全部
-        </button>
-      </div>
-    </div>
+    </Transition>
 
     <!-- Message Viewport Wrapper (anchors floating date pill & scroll FAB accurately below header) -->
     <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">

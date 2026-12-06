@@ -14,6 +14,7 @@ import {
 } from "../access";
 import StatusPill from "./ui/StatusPill.vue";
 import CopyCodeBlock from "./ui/CopyCodeBlock.vue";
+import MessageFilterParamsDoc from "./MessageFilterParamsDoc.vue";
 
 const props = defineProps<{ channel: Channel }>();
 
@@ -277,14 +278,27 @@ const dbExample = computed(() => buildPostgresExample(props.channel.db_access));
 
               <CopyCodeBlock
                 v-if="selectedLang === 'powershell'"
-                :label="`PowerShell · ${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}`"
+                :label="`PowerShell · 基础调用（${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}）`"
                 :text="activeExamples.powershell"
               />
               <CopyCodeBlock
                 v-else
-                :label="`curl · ${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}`"
+                :label="`curl · 基础调用（${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}）`"
                 :text="activeExamples.curl"
               />
+
+              <CopyCodeBlock
+                v-if="selectedLang === 'powershell'"
+                :label="`PowerShell · 条件筛选与翻页（${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}）`"
+                :text="activeExamples.filteredPowershell"
+              />
+              <CopyCodeBlock
+                v-else
+                :label="`curl · 条件筛选与翻页（${selectedMode === 'dedicated' ? '独立端口 /v1' : '主端口共享'}）`"
+                :text="activeExamples.filteredCurl"
+              />
+
+              <MessageFilterParamsDoc />
 
               <div class="flex items-start gap-2.5 rounded-[14px] bg-info-container px-4 py-3 text-[12px] leading-relaxed text-on-info-container">
                 <Info class="mt-0.5 h-4 w-4 shrink-0" />

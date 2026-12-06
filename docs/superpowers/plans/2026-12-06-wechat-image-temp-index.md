@@ -37,7 +37,7 @@
 - Modify `wechat_archive/api/schemas.py` and the message-media error copy in `wechat_archive/archive/media.py` only as needed to remove the unsupported “微信尚未下载” assertion.
 - Create `tests/unit/test_temp_media.py` for traversal and file identity behavior.
 - Extend `tests/archive/test_media_api.py` for worker matching, authorization, and persisted image behavior.
-- Update `README-ARCHIVE.md` and `.env.example` only if new scan settings are introduced.
+- Update `README.md` and `.env.example` only if new scan settings are introduced.
 
 ### Task 1: Build a safe, bounded temp-image index
 
@@ -75,7 +75,7 @@
 
 ### Task 4: Correct recovery messaging and verify regressions
 
-**Files:** Modify `wechat_archive/archive/media.py`; update relevant frontend copy only if existing text still asserts WeChat has not downloaded the image; extend tests; update `README-ARCHIVE.md`.
+**Files:** Modify `wechat_archive/archive/media.py`; update relevant frontend copy only if existing text still asserts WeChat has not downloaded the image; extend tests; update `README.md`.
 
 - [ ] **Step 1: Add a regression test** for the recovery hint shown when no local candidate exists, requiring neutral wording that says the archiver has not found a matching local image.
 - [ ] **Step 2: Update copy and documentation** to explain that the scanner captures files already materialized under the account temp tree. Inline preview that produces no local file remains unavailable to this scanner.

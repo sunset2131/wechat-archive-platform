@@ -84,7 +84,7 @@ copy .env.example .env
 
 - `DATABASE_URL`：必须使用 `postgresql+psycopg://` 前缀，例如 `postgresql+psycopg://postgres:<YOUR_PG_PASSWORD>@127.0.0.1:5432/wechat_message`
 - `ARCHIVE_SECRET_KEY`：至少 32 个字符且包含至少 8 种不同字符（可用 PowerShell 生成随机十六进制串：`-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })`）
-- `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD`：首次启动创建的管理员账号与密码（密码至少 8 位，不可使用 `password` / `admin` / `admin123` / `12345678`）
+- `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD`：管理员账号及初始密码。密码至少 8 个字符、最多 72 个 UTF-8 字节，避免使用 `password` / `admin` / `admin123` / `12345678`。
 
 #### `.env` 关键配置项一览
 
@@ -94,7 +94,7 @@ copy .env.example .env
 | `TEST_DATABASE_URL` | `postgresql+psycopg://postgres:<PASS>@127.0.0.1:5432/wechat_message_test` | 可选，供 `pytest tests/archive` 使用 |
 | `ARCHIVE_SECRET_KEY` | 至少 32 字符随机密钥 | 必填，用于会话签名与 SMTP/通道 DB 密码加密 |
 | `ARCHIVE_ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
-| `ARCHIVE_ADMIN_PASSWORD` | 至少 8 位强密码 | 必填，首次启动创建的管理员密码 |
+| `ARCHIVE_ADMIN_PASSWORD` | 至少 8 个字符、最多 72 个 UTF-8 字节 | 必填，首次启动使用。修改值后重启可重置管理员密码 |
 | `ARCHIVE_HOST` / `ARCHIVE_PORT` | `127.0.0.1` / `8787` | Web 与主端口 API 监听地址及端口（不可落在通道端口范围内） |
 | `ARCHIVE_CHANNEL_PORT_START` / `END` | `8801` / `8899` | 独立端口自动分配范围 |
 | `ARCHIVE_ENABLE_CHANNEL_PORTS` | `1` | 是否在 Web 启动时绑定各通道配置的独立端口（`0` 关闭） |
@@ -201,7 +201,7 @@ npm.cmd --prefix web install --no-audit --no-fund
 
 ### 6. 登录面板并创建首个归档通道
 
-1. 浏览器打开 `http://127.0.0.1:8787`，使用 `.env` 中设置的 `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD` 登录。
+1. 浏览器打开 `http://127.0.0.1:8787`，首次使用 `.env` 中设置的 `ARCHIVE_ADMIN_USERNAME` / `ARCHIVE_ADMIN_PASSWORD` 登录。
 2. 点击左侧「新建通道」（或进入「通道目录」→「新建通道」）。
 3. 填写通道名称，选择「所属微信账号」（若未出现账号，请先完成第 4 步 `wechat-cli init` 并重启服务）。
 4. 在右侧「会话白名单」卡片点击 **「同步联系人」**，从本机微信库拉取最新的私聊与群聊列表，勾选需要归档的会话。
@@ -216,6 +216,12 @@ npm.cmd --prefix web install --no-audit --no-fund
    - **「运行记录」**：查看历次抓取耗时、新增/跳过条数、状态与结构化运行日志。
    - **「API 接入」**：查看主端口/独立端口实际状态与可复制的占位符调用示例。
 9. 在左侧 **「系统设置」** 中可配置「邮件告警」「快照策略」「API 令牌」「只读接入说明」与「外观与配色」。
+
+### 修改或重置管理员密码
+
+- 已登录时，打开「系统设置 → 账号安全」，输入当前密码并确认新密码。保存后，该账号的现有登录会话全部失效，请使用新密码重新登录。
+- 忘记密码时，将 `.env` 的 `ARCHIVE_ADMIN_PASSWORD` 改成一个新的值，再重启服务。启动会应用变更并使旧会话失效。若同名系统环境变量也已设置，以系统环境变量为准。
+- 通过面板修改密码后，启动配置中的密码值保持原样即可。之后正常重启，仍使用面板设置的密码。
 
 ---
 

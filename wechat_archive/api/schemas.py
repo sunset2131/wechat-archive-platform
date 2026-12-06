@@ -6,7 +6,7 @@ from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_serializer
 
 
 def _wall_time(value: time) -> time:
@@ -22,6 +22,11 @@ Weekday = Annotated[int, Field(ge=1, le=7)]
 class LoginIn(BaseModel):
     username: str
     password: str
+
+
+class AdminPasswordChangeIn(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
 
 
 class ChannelCreate(BaseModel):

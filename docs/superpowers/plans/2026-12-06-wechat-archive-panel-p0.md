@@ -20,7 +20,7 @@
 
 ### 任务一　通道接入
 
-**涉及文件**　`wechat_archive/api/schemas.py`、`wechat_archive/api/routes.py`、`wechat_archive/config.py`、`web/src/types.ts`、`web/src/views/ChannelEditorView.vue`、`web/src/views/ChannelDetailView.vue`、凭据和接入说明组件、`README-ARCHIVE.md`、`tests/archive/test_api.py`。
+**涉及文件**　`wechat_archive/api/schemas.py`、`wechat_archive/api/routes.py`、`wechat_archive/config.py`、`web/src/types.ts`、`web/src/views/ChannelEditorView.vue`、`web/src/views/ChannelDetailView.vue`、凭据和接入说明组件、`README.md`、`tests/archive/test_api.py`。
 
 - [ ] 以默认创建请求覆盖共享开启且 `api_port` 为空。向 `/api/channel/v1/sources` 发送该通道的 `X-Channel-Token`，确认只返回已授权会话。补充显式专属端口和冲突检查。
 - [ ] 默认创建只分配令牌。请求明确关闭共享或要求专属监听时，处理自动或指定端口，维持已有创建参数的可用性。编辑请求默认沿用原配置，支持明确启用或移除专属端口。应用监听继续随 Web 进程启动。

@@ -2,6 +2,8 @@ import { defineStore } from "pinia";
 import { api } from "../api";
 import type { User } from "../types";
 
+export const AUTH_PASSWORD_ENDPOINT = "/auth/password";
+
 export const useAuth = defineStore("auth", {
   state: () => ({
     user: null as User | null,
@@ -25,9 +27,27 @@ export const useAuth = defineStore("auth", {
         this.ready = true;
       }
     },
+    clearSession() {
+      this.user = null;
+      this.ready = true;
+    },
     async logout() {
       await api("/auth/logout", { method: "POST" });
-      this.user = null;
+      this.clearSession();
+    },
+    async changePassword(currentPassword: string, newPassword: string) {
+      const result = await api<{ ok: boolean }>(AUTH_PASSWORD_ENDPOINT, {
+        method: "PUT",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      if (!result?.ok) {
+        throw new Error("修改密码未确认成功，请重试");
+      }
+      this.clearSession();
+      return result;
     },
   },
 });

@@ -176,3 +176,19 @@ export function nextTablistIndex(
   if (key === "End") return total - 1;
   return null;
 }
+
+type OverlayDismissHandler = (options?: { restoreFocus?: boolean }) => void;
+const transientOverlays = new Set<OverlayDismissHandler>();
+
+export function registerTransientOverlay(dismiss: OverlayDismissHandler): () => void {
+  transientOverlays.add(dismiss);
+  return () => {
+    transientOverlays.delete(dismiss);
+  };
+}
+
+export function closeAllTransientOverlays(options: { restoreFocus?: boolean } = {}): void {
+  for (const dismiss of Array.from(transientOverlays)) {
+    dismiss(options);
+  }
+}

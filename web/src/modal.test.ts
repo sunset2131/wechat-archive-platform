@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DESKTOP_BREAKPOINT_PX,
+  closeAllTransientOverlays,
   isBackdropClick,
   nextTablistIndex,
+  registerTransientOverlay,
 } from "./modal";
 
 describe("modal & tablist keyboard helpers", () => {
@@ -57,5 +59,26 @@ describe("modal & tablist keyboard helpers", () => {
 
   it("matches Tailwind lg desktop breakpoint", () => {
     expect(DESKTOP_BREAKPOINT_PX).toBe(1024);
+  });
+
+  it("dismisses registered transient overlays and respects unregistration", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const unregisterFirst = registerTransientOverlay(first);
+    const unregisterSecond = registerTransientOverlay(second);
+
+    closeAllTransientOverlays({ restoreFocus: false });
+    expect(first).toHaveBeenCalledWith({ restoreFocus: false });
+    expect(second).toHaveBeenCalledWith({ restoreFocus: false });
+
+    unregisterFirst();
+    first.mockClear();
+    second.mockClear();
+
+    closeAllTransientOverlays({ restoreFocus: true });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledWith({ restoreFocus: true });
+
+    unregisterSecond();
   });
 });

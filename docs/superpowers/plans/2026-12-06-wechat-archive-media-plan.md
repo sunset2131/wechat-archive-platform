@@ -45,7 +45,7 @@
   - 增加前端类型和组件测试，手动构建并检查聊天滚动与回填状态。
 
 - [ ] **6. 文档、全量验证与审查**
-  - 更新 README-ARCHIVE、CLI 使用说明、环境变量示例与通道 API 示例。
+  - 更新 README.md、CLI 使用说明、环境变量示例与通道 API 示例。
   - 运行 Python 单元/归档测试、Alembic fresh migration 测试、前端 typecheck/test/build。
   - 在可用的 PostgreSQL 测试库运行 archive 集成测试。若测试库不可达，明确报告并用可用替代方式覆盖。
   - 执行安全回归，检查媒体路径、Token 授权、日志与状态字段没有泄漏密钥或绝对源路径。

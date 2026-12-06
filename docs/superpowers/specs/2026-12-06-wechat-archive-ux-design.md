@@ -8,7 +8,7 @@
 
 管理员从概览、通道详情和运行记录核对任务时间时，需要直接看到日期、时刻和时区。浏览历史消息时，滚动到聊天顶部即可继续向前查看。新通道创建后，调用方能从同一个窗口取得端点、凭据和完成第一次调用的方法。后续功能优先帮助用户定位、核对和导出既有归档。
 
-当前的时间组件在 24 小时内以相对值替代日期。聊天时间线已使用服务端分页，顶部需要手点「更早」，已加载的消息全部保留在页面渲染中。创建结果显示 Token、只读账号和视图名，接口示例目前主要在 README。 [时间格式](/D:/All/xinju/wechat-cli/web/src/api.ts:40) · [聊天时间线](/D:/All/xinju/wechat-cli/web/src/components/ChatPanel.vue:65) · [通道创建结果](/D:/All/xinju/wechat-cli/web/src/views/ChannelEditorView.vue:325) · [现有接口示例](/D:/All/xinju/wechat-cli/README-ARCHIVE.md:78)
+当前的时间组件在 24 小时内以相对值替代日期。聊天时间线已使用服务端分页，顶部需要手点「更早」，已加载的消息全部保留在页面渲染中。创建结果显示 Token、只读账号和视图名，接口示例目前主要在 README。 [时间格式](/D:/All/xinju/wechat-cli/web/src/api.ts:40) · [聊天时间线](/D:/All/xinju/wechat-cli/web/src/components/ChatPanel.vue:65) · [通道创建结果](/D:/All/xinju/wechat-cli/web/src/views/ChannelEditorView.vue:325) · [现有接口示例](../../../README.md#只读接入与-api-调用)
 
 ## 方案取舍
 

@@ -6,7 +6,9 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -19,7 +21,7 @@ from .api.channel_api import router as channel_api_router
 from .api.channel_ports import ChannelPortManager, clear_removed_port_hints
 from .api.exports import router as exports_router
 from .api.reader import router as reader_router
-from .api.routes import router as api_router
+from .api.routes import change_admin_password, router as api_router
 from .services.bootstrap import ensure_bootstrap_data
 
 logger = get_logger(__name__)
@@ -121,6 +123,12 @@ def create_app() -> FastAPI:
     app.include_router(exports_router)
     app.include_router(reader_router)
     app.include_router(channel_api_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.scope.get("endpoint") is change_admin_password:
+            return JSONResponse(status_code=422, content={"detail": "密码请求字段格式不正确"})
+        return await request_validation_exception_handler(request, exc)
 
     @app.get("/healthz")
     def healthz():

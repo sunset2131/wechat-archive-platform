@@ -15,15 +15,20 @@ import {
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   Sun,
   Trash2,
 } from "lucide-vue-next";
 import { api } from "../api";
+import { buildReaderApiExamples } from "../access";
 import type { ApiToken, NotificationSettings } from "../types";
 import { copyText, selectElement } from "../clipboard";
+import { clearElementInert, markElementInert, resolveTabTransitionName } from "../motion";
 import { useSnapshotPolicy } from "../snapshotPolicy";
 import { formatAbsolute } from "../time";
 import { COLOR_SEED_OPTIONS, useUi, type ThemePreference } from "../stores/ui";
+import AccountSecurityCard from "../components/AccountSecurityCard.vue";
+import MessageFilterParamsDoc from "../components/MessageFilterParamsDoc.vue";
 import CopyCodeBlock from "../components/ui/CopyCodeBlock.vue";
 import StatusPill from "../components/ui/StatusPill.vue";
 import MdSwitch from "../components/ui/MdSwitch.vue";
@@ -34,9 +39,26 @@ const loading = ref(true);
 const loaded = ref(false);
 const loadError = ref("");
 const saving = ref(false);
-const activeSection = ref<"notifications" | "snapshot" | "tokens" | "docs" | "appearance">(
-  "notifications",
-);
+const SETTINGS_SECTIONS = [
+  { id: "notifications", label: "邮件告警", icon: Bell },
+  { id: "snapshot", label: "快照策略", icon: HardDrive },
+  { id: "tokens", label: "API 令牌", icon: KeyRound },
+  { id: "security", label: "账号安全", icon: ShieldCheck },
+  { id: "docs", label: "只读接入说明", icon: Database },
+  { id: "appearance", label: "外观与配色", icon: Palette },
+] as const;
+type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
+
+const activeSection = ref<SettingsSectionId>("notifications");
+const sectionTransitionName = ref("m3-axis-y-forward");
+
+function selectSection(next: SettingsSectionId) {
+  if (next === activeSection.value) return;
+  const fromIdx = SETTINGS_SECTIONS.findIndex((item) => item.id === activeSection.value);
+  const toIdx = SETTINGS_SECTIONS.findIndex((item) => item.id === next);
+  sectionTransitionName.value = resolveTabTransitionName(fromIdx, toIdx, "y");
+  activeSection.value = next;
+}
 const {
   state: snapshotPolicy,
   load: loadSnapshotPolicy,
@@ -71,9 +93,10 @@ FROM channel_<id>.v_messages
 ORDER BY create_time DESC
 LIMIT 100;`;
 
-const readerSnippet = `# 读取授权通道列表
-curl -sS -H "Authorization: Bearer <API_TOKEN>" \\
-  "${typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787"}/api/v1/reader/channels"`;
+const readerLang = ref<"powershell" | "curl">("powershell");
+const readerExamples = buildReaderApiExamples(
+  typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787",
+);
 
 const themeModeOptions: Array<{ id: ThemePreference; label: string; desc: string; icon: typeof Sun }> =
   [
@@ -212,7 +235,7 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
     <div class="mb-6">
       <h1 class="md-headline-md text-on-surface">系统设置</h1>
       <p class="md-body-sm mt-1 text-on-surface-variant">
-        管理失败告警通道、采集快照策略、全局只读 API 令牌、数据库读取说明与界面外观
+        管理失败告警通道、采集快照策略、全局只读 API 令牌、账号安全、数据库读取说明与界面外观
       </p>
     </div>
 
@@ -244,13 +267,7 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
         aria-label="设置分类"
       >
         <button
-          v-for="item in [
-            { id: 'notifications', label: '邮件告警', icon: Bell },
-            { id: 'snapshot', label: '快照策略', icon: HardDrive },
-            { id: 'tokens', label: 'API 令牌', icon: KeyRound },
-            { id: 'docs', label: '只读接入说明', icon: Database },
-            { id: 'appearance', label: '外观与配色', icon: Palette },
-          ] as const"
+          v-for="item in SETTINGS_SECTIONS"
           :key="item.id"
           type="button"
           class="flex shrink-0 items-center gap-3 rounded-full px-4 py-2.5 text-[13px] font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -259,7 +276,8 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
               ? 'bg-secondary-container text-on-secondary-container shadow-m3-1'
               : 'text-on-surface-variant hover:bg-on-surface/[0.06] hover:text-on-surface'
           "
-          @click="activeSection = item.id"
+          :aria-current="activeSection === item.id ? 'page' : undefined"
+          @click="selectSection(item.id)"
         >
           <component :is="item.icon" class="h-4 w-4 shrink-0" />
           <span>{{ item.label }}</span>
@@ -268,8 +286,14 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
 
       <!-- Right Content Surface -->
       <div class="space-y-5">
+        <Transition
+          :name="sectionTransitionName"
+          mode="out-in"
+          @before-leave="markElementInert"
+          @enter="clearElementInert"
+        >
         <!-- Section 1: Notifications -->
-        <section v-if="activeSection === 'notifications'" class="md-card p-5 sm:p-6">
+        <section v-if="activeSection === 'notifications'" key="notifications" class="md-card p-5 sm:p-6">
           <div class="flex flex-wrap items-center justify-between gap-4 border-b border-outline-variant/50 pb-5">
             <div>
               <h2 class="md-title-lg text-on-surface">SMTP 异常通知</h2>
@@ -384,7 +408,7 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
         </section>
 
         <!-- Section 2: Snapshot Policy -->
-        <section v-else-if="activeSection === 'snapshot'" class="md-card p-5 sm:p-6">
+        <section v-else-if="activeSection === 'snapshot'" key="snapshot" class="md-card p-5 sm:p-6">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/50 pb-5">
             <div>
               <div class="flex flex-wrap items-center gap-2.5">
@@ -499,7 +523,7 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
         </section>
 
         <!-- Section 3: API Tokens -->
-        <section v-else-if="activeSection === 'tokens'" class="md-card p-5 sm:p-6">
+        <section v-else-if="activeSection === 'tokens'" key="tokens" class="md-card p-5 sm:p-6">
           <div class="border-b border-outline-variant/50 pb-5">
             <h2 class="md-title-lg text-on-surface">管理级只读 API 令牌</h2>
             <p class="md-body-sm mt-1 text-on-surface-variant">
@@ -588,29 +612,98 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
           </div>
         </section>
 
-        <!-- Section 4: Read-only Docs -->
-        <section v-else-if="activeSection === 'docs'" class="md-card space-y-5 p-5 sm:p-6">
+        <!-- Section 4: Account Security -->
+        <AccountSecurityCard v-else-if="activeSection === 'security'" key="security" />
+
+        <!-- Section 5: Read-only Docs -->
+        <section v-else-if="activeSection === 'docs'" key="docs" class="md-card space-y-6 p-5 sm:p-6">
           <div class="border-b border-outline-variant/50 pb-5">
             <h2 class="md-title-lg text-on-surface">PostgreSQL 与 Reader API 只读接入</h2>
             <p class="md-body-sm mt-1 text-on-surface-variant">
-              每个通道拥有独立 PostgreSQL 只读角色与隔离 Schema，仅暴露白名单视图，不包含原始 XML、媒体密钥及管理凭据。
+              提供两类独立只读入口：基于 SQL 视图的 PostgreSQL 只读角色，以及基于全局 Bearer 令牌的 HTTP Reader API。
             </p>
           </div>
 
-          <CopyCodeBlock label="PostgreSQL 通道只读视图查询" :text="pgSnippet" />
-          <CopyCodeBlock label="Reader API（Bearer Token）" :text="readerSnippet" />
+          <!-- Reader API (HTTP Bearer) -->
+          <div class="space-y-3.5">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="md-title-sm text-on-surface">Reader API（全局只读 Bearer 认证）</h3>
+                  <span class="font-mono text-[11px] text-on-surface-variant">
+                    GET /channels → /sources?channel_id → /messages
+                  </span>
+                </div>
+                <p class="mt-1 text-[12.5px] leading-relaxed text-on-surface-variant">
+                  使用在「API 令牌」页签创建的全局管理级只读令牌（<code class="font-mono text-on-surface">Authorization: Bearer</code>），与通道专属
+                  <code class="font-mono text-on-surface">X-Channel-Token</code> 相互独立。仅只读访问已归档白名单会话，消息查询额外需要
+                  <code class="font-mono text-on-surface">channel_id</code>，且<strong>不返回媒体下载 URL</strong>（如需下载媒体请使用通道专属 API）。
+                </p>
+              </div>
+
+              <div class="md-connected-group shrink-0">
+                <button
+                  type="button"
+                  class="md-connected-item py-1 text-[11.5px]"
+                  :class="readerLang === 'powershell' ? 'md-connected-item-active' : ''"
+                  @click="readerLang = 'powershell'"
+                >
+                  PowerShell
+                </button>
+                <button
+                  type="button"
+                  class="md-connected-item py-1 text-[11.5px]"
+                  :class="readerLang === 'curl' ? 'md-connected-item-active' : ''"
+                  @click="readerLang = 'curl'"
+                >
+                  curl
+                </button>
+              </div>
+            </div>
+
+            <CopyCodeBlock label="Reader API Base URL" :text="readerExamples.apiBase" />
+
+            <CopyCodeBlock
+              v-if="readerLang === 'powershell'"
+              label="PowerShell · Reader API 查询、筛选与翻页（Bearer Token 占位符）"
+              :text="readerExamples.powershell"
+            />
+            <CopyCodeBlock
+              v-else
+              label="curl · Reader API 查询、筛选与翻页（Bearer Token 占位符）"
+              :text="readerExamples.curl"
+            />
+
+            <MessageFilterParamsDoc require-channel-id />
+
+            <div class="flex items-start gap-2.5 rounded-[14px] bg-info-container px-4 py-3 text-[12px] leading-relaxed text-on-info-container">
+              <Info class="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{{ readerExamples.paginationNote }}</span>
+            </div>
+          </div>
+
+          <!-- PostgreSQL Read-only Views -->
+          <div class="space-y-3 border-t border-outline-variant/50 pt-5">
+            <div>
+              <h3 class="md-title-sm text-on-surface">PostgreSQL 通道只读视图</h3>
+              <p class="mt-1 text-[12.5px] leading-relaxed text-on-surface-variant">
+                每个通道拥有独立 PostgreSQL 只读角色与隔离 Schema，仅暴露白名单 SQL 视图（不包含原始 XML、媒体密钥及管理凭据），请直接使用标准 SQL 条件过滤。
+              </p>
+            </div>
+            <CopyCodeBlock label="PostgreSQL 通道只读视图查询（SQL）" :text="pgSnippet" />
+          </div>
 
           <div class="flex items-start gap-2.5 rounded-[16px] bg-surface-container px-4 py-3 text-[12px] leading-relaxed text-on-surface-variant">
             <Info class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
             <span>
-              提示：如需针对单个通道提供受控接入，请前往对应通道的「API 接入」页面获取专属地址与轮换凭据；实例级只读角色可使用仓库内
+              提示：示例仅使用环境变量与占位符，绝不嵌入真实凭据。如需针对单个通道提供受控接入或媒体下载，请前往对应通道的「API 接入」页面获取专属地址与轮换凭据；实例级只读角色可使用仓库内
               <code class="font-mono text-on-surface">sql/readonly_role.sql</code> 初始化。
             </span>
           </div>
         </section>
 
         <!-- Section 5: M3 Appearance & Dynamic Color -->
-        <section v-else class="md-card space-y-6 p-5 sm:p-6">
+        <section v-else key="appearance" class="md-card space-y-6 p-5 sm:p-6">
           <div class="border-b border-outline-variant/50 pb-5">
             <h2 class="md-title-lg text-on-surface">外观与 Material 3 动态配色</h2>
             <p class="md-body-sm mt-1 text-on-surface-variant">
@@ -677,6 +770,7 @@ onUnmounted(() => window.clearTimeout(tokenCopiedTimer));
             </div>
           </div>
         </section>
+        </Transition>
       </div>
     </div>
   </div>

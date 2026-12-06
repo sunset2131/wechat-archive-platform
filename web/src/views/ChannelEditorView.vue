@@ -15,11 +15,15 @@ import {
   X,
 } from "lucide-vue-next";
 import { api } from "../api";
+import { parseDirectTimeInput } from "../dateTimePicker";
+import { closeAllTransientOverlays } from "../modal";
+import { clearElementInert, markElementInert } from "../motion";
 import type { Account, Channel, Conversation } from "../types";
 import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
 import CredentialVaultModal from "../components/CredentialVaultModal.vue";
+import M3TimeField from "../components/ui/M3TimeField.vue";
 import MdSwitch from "../components/ui/MdSwitch.vue";
 
 const route = useRoute();
@@ -262,6 +266,7 @@ watch(kind, scheduleSearch);
 watch(
   channelId,
   () => {
+    closeAllTransientOverlays({ restoreFocus: false });
     window.clearTimeout(searchTimer);
     loadToken += 1;
     conversationToken += 1;
@@ -344,7 +349,19 @@ async function save() {
     error.value = "抓取频率至少为 1 分钟";
     return;
   }
-  if ((form.window_start && !form.window_end) || (!form.window_start && form.window_end)) {
+  const parsedWinStart = parseDirectTimeInput(form.window_start);
+  if (!parsedWinStart.ok) {
+    error.value = `允许时段开始无效：${parsedWinStart.error}`;
+    return;
+  }
+  const parsedWinEnd = parseDirectTimeInput(form.window_end);
+  if (!parsedWinEnd.ok) {
+    error.value = `允许时段结束无效：${parsedWinEnd.error}`;
+    return;
+  }
+  const normalizedWinStart = parsedWinStart.canonical;
+  const normalizedWinEnd = parsedWinEnd.canonical;
+  if ((normalizedWinStart && !normalizedWinEnd) || (!normalizedWinStart && normalizedWinEnd)) {
     error.value = "每日时间段的开始与结束必须同时填写或同时留空";
     return;
   }
@@ -371,8 +388,8 @@ async function save() {
   saving.value = true;
   const body: Record<string, unknown> = {
     ...form,
-    window_start: form.window_start || null,
-    window_end: form.window_end || null,
+    window_start: normalizedWinStart || null,
+    window_end: normalizedWinEnd || null,
     conversation_ids: Array.from(selected.value),
   };
   if (dedicatedEnabled.value) {
@@ -615,12 +632,24 @@ async function closeCreated() {
                   设为全天
                 </button>
               </div>
-              <input id="ch-win-start" v-model="form.window_start" type="time" class="md-input-sm tabular" />
+              <M3TimeField
+                id="ch-win-start"
+                v-model="form.window_start"
+                :timezone="form.timezone"
+                label="允许时段开始"
+                placeholder="HH:mm（留空全天）"
+              />
             </div>
 
             <div class="space-y-1.5">
               <label for="ch-win-end" class="md-label-md block text-on-surface-variant">允许时段结束</label>
-              <input id="ch-win-end" v-model="form.window_end" type="time" class="md-input-sm tabular" />
+              <M3TimeField
+                id="ch-win-end"
+                v-model="form.window_end"
+                :timezone="form.timezone"
+                label="允许时段结束"
+                placeholder="HH:mm（支持跨日，如 06:00）"
+              />
             </div>
           </div>
 
@@ -701,24 +730,26 @@ async function closeCreated() {
               <MdSwitch v-model="dedicatedEnabled" aria-label="启用独立监听端口" />
             </div>
 
-            <div
-              v-if="dedicatedEnabled"
-              class="mt-3.5 flex flex-wrap items-center gap-3 border-t border-outline-variant/50 pt-3.5"
-            >
-              <label for="ch-port" class="md-label-md text-on-surface-variant">监听端口号</label>
-              <input
-                id="ch-port"
-                v-model="dedicatedPort"
-                type="number"
-                min="1"
-                max="65535"
-                class="md-input-sm tabular w-44 font-mono"
-                :placeholder="channelId && originalPort ? `留空保持 ${originalPort}` : '留空自动分配'"
-              />
-              <span v-if="channelId && originalPort" class="text-[12px] text-on-surface-variant">
-                当前端口 {{ originalPort }}
-              </span>
-            </div>
+            <Transition name="m3-panel-reveal" @before-leave="markElementInert" @enter="clearElementInert">
+              <div
+                v-if="dedicatedEnabled"
+                class="mt-3.5 flex flex-wrap items-center gap-3 border-t border-outline-variant/50 pt-3.5"
+              >
+                <label for="ch-port" class="md-label-md text-on-surface-variant">监听端口号</label>
+                <input
+                  id="ch-port"
+                  v-model="dedicatedPort"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  class="md-input-sm tabular w-44 font-mono"
+                  :placeholder="channelId && originalPort ? `留空保持 ${originalPort}` : '留空自动分配'"
+                />
+                <span v-if="channelId && originalPort" class="text-[12px] text-on-surface-variant">
+                  当前端口 {{ originalPort }}
+                </span>
+              </div>
+            </Transition>
           </div>
         </section>
       </div>

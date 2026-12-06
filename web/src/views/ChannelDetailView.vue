@@ -52,7 +52,8 @@ import {
   visibleSnapshotPolicyError,
   visibleSnapshotPolicyStatus,
 } from "../snapshotPolicy";
-import { nextTablistIndex, useIsDesktop } from "../modal";
+import { closeAllTransientOverlays, nextTablistIndex, useIsDesktop } from "../modal";
+import { clearElementInert, markElementInert, resolveTabTransitionName } from "../motion";
 import type { LoadedRunLogState } from "../runs";
 import ChatReader from "../components/ChatReader.vue";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
@@ -86,6 +87,7 @@ const sources = ref<ChannelSourceItem[]>([]);
 const runs = ref<Run[]>([]);
 const selected = ref<ChannelSourceItem | null>(null);
 const tab = ref<ChannelTabId>("chats");
+const tabTransitionName = ref("m3-axis-x-forward");
 const tabButtonRefs = ref<Partial<Record<ChannelTabId, HTMLButtonElement | null>>>({});
 const loading = ref(true);
 const error = ref("");
@@ -531,12 +533,25 @@ function setTabButtonRef(id: ChannelTabId, el: unknown) {
   tabButtonRefs.value[id] = el instanceof HTMLButtonElement ? el : null;
 }
 
+function selectTab(nextTab: ChannelTabId) {
+  if (nextTab === tab.value) return;
+  const fromIdx = CHANNEL_TABS.findIndex((item) => item.id === tab.value);
+  const toIdx = CHANNEL_TABS.findIndex((item) => item.id === nextTab);
+  tabTransitionName.value = resolveTabTransitionName(fromIdx, toIdx, "x");
+  closeAllTransientOverlays({ restoreFocus: false });
+  chatReaderRef.value?.closeOverlays();
+  mobileSourcesOpen.value = false;
+  mobileRunLogsOpen.value = false;
+  rotateMenuOpen.value = false;
+  tab.value = nextTab;
+}
+
 function onTabKeydown(event: KeyboardEvent, index: number) {
   const nextIdx = nextTablistIndex(index, CHANNEL_TABS.length, event.key);
   if (nextIdx === null) return;
   event.preventDefault();
   const nextTab = CHANNEL_TABS[nextIdx];
-  tab.value = nextTab.id;
+  selectTab(nextTab.id);
   tabButtonRefs.value[nextTab.id]?.focus();
 }
 
@@ -557,6 +572,7 @@ watch([tab, activeRun], ([currentTab, run]) => {
 });
 
 watch(tab, (currentTab) => {
+  closeAllTransientOverlays({ restoreFocus: false });
   if (currentTab !== "chats") mobileSourcesOpen.value = false;
   if (currentTab !== "runs") mobileRunLogsOpen.value = false;
 });
@@ -704,6 +720,8 @@ function onDocKeydown(event: KeyboardEvent) {
 }
 
 watch(channelId, () => {
+  closeAllTransientOverlays({ restoreFocus: false });
+  chatReaderRef.value?.closeOverlays();
   detailToken += 1;
   backfillToken += 1;
   stopBackfillPolling();
@@ -815,7 +833,7 @@ onUnmounted(() => {
                 :tabindex="tab === item.id ? 0 : -1"
                 class="md-connected-item"
                 :class="tab === item.id ? 'md-connected-item-active' : ''"
-                @click="tab = item.id"
+                @click="selectTab(item.id)"
                 @keydown="onTabKeydown($event, idx)"
               >
                 <MessageSquareText v-if="item.id === 'chats'" class="h-3.5 w-3.5" />
@@ -1000,42 +1018,51 @@ onUnmounted(() => {
           <button
             type="button"
             class="shrink-0 font-bold underline"
-            @click="tab = 'access'"
+            @click="selectTab('access')"
           >
             查看详情
           </button>
         </div>
 
         <!-- Expandable Per-Channel Media Backfill Control Strip -->
-        <div v-if="showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
-          <ChannelMediaBackfillCard
-            :channel-name="channel.name"
-            :job="backfillJob"
-            :loading="backfillLoading"
-            :busy="backfillBusy"
-            :error="backfillError"
-            :timezone="timeZone"
-            compact
-            closable
-            :show-refresh-chat="tab === 'chats' && !!selected"
-            @start="startBackfill"
-            @pause="pauseBackfill"
-            @resume="resumeBackfill"
-            @refresh="loadBackfill()"
-            @refresh-chat="refreshCurrentChat"
-            @close="backfillDrawerOpen = false"
-          />
-        </div>
+        <Transition name="m3-panel-reveal" @before-leave="markElementInert" @enter="clearElementInert">
+          <div v-if="showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
+            <ChannelMediaBackfillCard
+              :channel-name="channel.name"
+              :job="backfillJob"
+              :loading="backfillLoading"
+              :busy="backfillBusy"
+              :error="backfillError"
+              :timezone="timeZone"
+              compact
+              closable
+              :show-refresh-chat="tab === 'chats' && !!selected"
+              @start="startBackfill"
+              @pause="pauseBackfill"
+              @resume="resumeBackfill"
+              @refresh="loadBackfill()"
+              @refresh-chat="refreshCurrentChat"
+              @close="backfillDrawerOpen = false"
+            />
+          </div>
+        </Transition>
       </div>
 
-      <!-- TAB 1: THREE-PANE ARCHIVE READER -->
-      <div
-        v-if="tab === 'chats'"
-        id="channel-panel-chats"
-        role="tabpanel"
-        aria-labelledby="channel-tab-chats"
-        class="relative flex min-h-0 flex-1 overflow-hidden"
+      <Transition
+        :name="tabTransitionName"
+        mode="out-in"
+        @before-leave="markElementInert"
+        @enter="clearElementInert"
       >
+        <!-- TAB 1: THREE-PANE ARCHIVE READER -->
+        <div
+          v-if="tab === 'chats'"
+          key="chats"
+          id="channel-panel-chats"
+          role="tabpanel"
+          aria-labelledby="channel-tab-chats"
+          class="relative flex min-h-0 flex-1 overflow-hidden"
+        >
         <!-- Desktop Whitelist Sidebar -->
         <aside class="hidden w-[296px] shrink-0 flex-col border-r border-outline-variant/50 bg-surface-low lg:flex">
           <div class="space-y-2.5 border-b border-outline-variant/50 p-3.5">
@@ -1131,73 +1158,6 @@ onUnmounted(() => {
           </div>
         </aside>
 
-        <!-- Mobile Sources Modal Side Sheet -->
-        <ModalDialog
-          :open="!isDesktop && mobileSourcesOpen"
-          variant="sheet-left"
-          aria-label="白名单会话列表"
-          @close="mobileSourcesOpen = false"
-        >
-          <aside class="flex h-full min-h-0 w-full flex-col bg-surface-low">
-            <div class="flex items-center justify-between border-b border-outline-variant/50 px-5 py-4">
-              <span class="md-title-sm text-on-surface">白名单会话（{{ sources.length }}）</span>
-              <button
-                type="button"
-                data-modal-initial-focus
-                class="md-icon-btn h-8 w-8"
-                aria-label="关闭会话列表"
-                @click="mobileSourcesOpen = false"
-              >
-                <X class="h-4 w-4" />
-              </button>
-            </div>
-            <div class="space-y-2 border-b border-outline-variant/50 p-3.5">
-              <input
-                v-model="sourceQuery"
-                class="md-search-pill py-1.5 text-[13px]"
-                placeholder="筛选会话..."
-              />
-              <div class="md-connected-group p-0.5">
-                <button
-                  v-for="opt in [
-                    { id: 'all', label: '全部' },
-                    { id: 'group', label: '群聊' },
-                    { id: 'private', label: '私聊' },
-                  ] as const"
-                  :key="opt.id"
-                  type="button"
-                  class="md-connected-item px-2.5 py-1 text-[11px]"
-                  :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
-                  @click="sourceKind = opt.id"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-            <div class="flex-1 space-y-1 overflow-y-auto p-2.5 scroll-thin">
-              <button
-                v-for="item in filteredSources"
-                :key="item.conversation_id"
-                type="button"
-                class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left"
-                :class="
-                  selected?.id === item.id
-                    ? 'bg-secondary-container text-on-secondary-container'
-                    : 'text-on-surface hover:bg-on-surface/[0.06]'
-                "
-                @click="selectSource(item)"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="truncate text-[13px] font-semibold">{{ item.display_name }}</div>
-                  <div class="text-[11px] opacity-75">
-                    {{ item.is_group ? "群聊" : "私聊" }} · {{ item.archived_count }} 条
-                  </div>
-                </div>
-              </button>
-            </div>
-          </aside>
-        </ModalDialog>
-
         <!-- Center Chat Reader Canvas -->
         <div class="min-w-0 flex-1 overflow-hidden">
           <ChatReader
@@ -1211,79 +1171,82 @@ onUnmounted(() => {
         </div>
 
         <!-- Right Collapsible M3 Inspector Side Sheet (XL) -->
-        <aside
-          v-if="inspectorOpen"
-          class="hidden w-[316px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-outline-variant/50 bg-surface-low p-5 scroll-thin xl:flex"
-        >
-          <div class="flex items-center justify-between">
-            <span class="md-title-sm text-on-surface">通道概览</span>
-            <button
-              type="button"
-              class="md-icon-btn h-8 w-8"
-              aria-label="关闭通道概览"
-              @click="inspectorOpen = false"
-            >
-              <X class="h-4 w-4" />
-            </button>
-          </div>
-
-          <p class="text-[12.5px] leading-relaxed text-on-surface-variant">
-            {{ channel.description || "未填写通道描述" }}
-          </p>
-
-          <div class="space-y-3 rounded-[18px] bg-surface-lowest p-4 text-[12.5px] shadow-m3-1">
-            <div>
-              <div class="text-[11px] font-medium text-on-surface-variant">上次运行</div>
-              <div class="tabular mt-0.5 font-semibold text-on-surface">{{ lastRun?.absolute }}</div>
-              <div v-if="lastRun?.relative" class="text-[11px] text-on-surface-variant">
-                {{ lastRun.relative }}
-              </div>
-            </div>
-            <div class="border-t border-outline-variant/45 pt-3">
-              <div class="text-[11px] font-medium text-on-surface-variant">下次排程</div>
-              <div class="tabular mt-0.5 font-semibold text-on-surface">{{ nextRun?.absolute }}</div>
-              <div
-                v-if="nextRun?.label"
-                class="mt-0.5 text-[11px] font-semibold"
-                :class="nextRun.status === 'due' ? 'text-warning' : 'text-on-surface-variant'"
+        <Transition name="m3-side-sheet-right" @before-leave="markElementInert" @enter="clearElementInert">
+          <aside
+            v-if="inspectorOpen"
+            class="hidden w-[316px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-outline-variant/50 bg-surface-low p-5 scroll-thin xl:flex"
+          >
+            <div class="flex items-center justify-between">
+              <span class="md-title-sm text-on-surface">通道概览</span>
+              <button
+                type="button"
+                class="md-icon-btn h-8 w-8"
+                aria-label="关闭通道概览"
+                @click="inspectorOpen = false"
               >
-                <Clock class="mr-1 inline h-3 w-3" />{{ nextRun.label }}
-              </div>
-              <div v-else-if="nextRun?.relative" class="text-[11px] text-on-surface-variant">
-                {{ nextRun.relative }}
-              </div>
+                <X class="h-4 w-4" />
+              </button>
             </div>
-            <div class="grid grid-cols-2 gap-3 border-t border-outline-variant/45 pt-3 text-[12px]">
+
+            <p class="text-[12.5px] leading-relaxed text-on-surface-variant">
+              {{ channel.description || "未填写通道描述" }}
+            </p>
+
+            <div class="space-y-3 rounded-[18px] bg-surface-lowest p-4 text-[12.5px] shadow-m3-1">
               <div>
-                <div class="text-[11px] text-on-surface-variant">周期</div>
-                <div class="tabular mt-0.5 font-semibold text-on-surface">
-                  每 {{ channel.interval_minutes }} 分钟
+                <div class="text-[11px] font-medium text-on-surface-variant">上次运行</div>
+                <div class="tabular mt-0.5 font-semibold text-on-surface">{{ lastRun?.absolute }}</div>
+                <div v-if="lastRun?.relative" class="text-[11px] text-on-surface-variant">
+                  {{ lastRun.relative }}
                 </div>
               </div>
-              <div>
-                <div class="text-[11px] text-on-surface-variant">时区</div>
-                <div class="mt-0.5 truncate font-mono text-[11px] font-medium text-on-surface">
-                  {{ timeZone }}
+              <div class="border-t border-outline-variant/45 pt-3">
+                <div class="text-[11px] font-medium text-on-surface-variant">下次排程</div>
+                <div class="tabular mt-0.5 font-semibold text-on-surface">{{ nextRun?.absolute }}</div>
+                <div
+                  v-if="nextRun?.label"
+                  class="mt-0.5 text-[11px] font-semibold"
+                  :class="nextRun.status === 'due' ? 'text-warning' : 'text-on-surface-variant'"
+                >
+                  <Clock class="mr-1 inline h-3 w-3" />{{ nextRun.label }}
+                </div>
+                <div v-else-if="nextRun?.relative" class="text-[11px] text-on-surface-variant">
+                  {{ nextRun.relative }}
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-3 border-t border-outline-variant/45 pt-3 text-[12px]">
+                <div>
+                  <div class="text-[11px] text-on-surface-variant">周期</div>
+                  <div class="tabular mt-0.5 font-semibold text-on-surface">
+                    每 {{ channel.interval_minutes }} 分钟
+                  </div>
+                </div>
+                <div>
+                  <div class="text-[11px] text-on-surface-variant">时区</div>
+                  <div class="mt-0.5 truncate font-mono text-[11px] font-medium text-on-surface">
+                    {{ timeZone }}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div v-if="mainEndpoint" class="space-y-2">
-            <div class="md-label-md text-on-surface-variant">共享主端口入口</div>
-            <CopyCodeBlock label="Base URL" :text="mainEndpoint.apiBase" wrap />
-          </div>
+            <div v-if="mainEndpoint" class="space-y-2">
+              <div class="md-label-md text-on-surface-variant">共享主端口入口</div>
+              <CopyCodeBlock label="Base URL" :text="mainEndpoint.apiBase" wrap />
+            </div>
 
-          <button type="button" class="md-btn-tonal w-full" @click="tab = 'access'">
-            <Cable class="h-4 w-4" />
-            打开完整 API 接入指南
-          </button>
-        </aside>
+            <button type="button" class="md-btn-tonal w-full" @click="selectTab('access')">
+              <Cable class="h-4 w-4" />
+              打开完整 API 接入指南
+            </button>
+          </aside>
+        </Transition>
       </div>
 
       <!-- TAB 2: CHANNEL RUNS & LOG INSPECTOR -->
       <div
         v-else-if="tab === 'runs'"
+        key="runs"
         id="channel-panel-runs"
         role="tabpanel"
         aria-labelledby="channel-tab-runs"
@@ -1383,34 +1346,12 @@ onUnmounted(() => {
             />
           </div>
         </div>
-
-        <!-- Mobile Full-Screen Log Modal Sheet -->
-        <ModalDialog
-          :open="!isDesktop && mobileRunLogsOpen && !!activeRun"
-          variant="fullscreen"
-          aria-label="运行日志详情"
-          @close="mobileRunLogsOpen = false"
-        >
-          <div v-if="activeRun" class="flex h-full min-h-0 w-full flex-col overflow-hidden">
-            <RunLogViewer
-              :run="activeRun"
-              :channel-name="channel.name"
-              :time-zone="timeZone"
-              :logs="runLogs"
-              :loading="runLogsLoading"
-              :error="runLogsError"
-              :allow-partial-snapshot="allowPartialSnapshot"
-              show-close
-              @retry="retryRunLogs"
-              @close="mobileRunLogsOpen = false"
-            />
-          </div>
-        </ModalDialog>
       </div>
 
       <!-- TAB 3: API & DATABASE ACCESS GUIDE -->
       <div
         v-else
+        key="access"
         id="channel-panel-access"
         role="tabpanel"
         aria-labelledby="channel-tab-access"
@@ -1437,7 +1378,98 @@ onUnmounted(() => {
           <ChannelAccessPanel :channel="channel" />
         </div>
       </div>
+      </Transition>
     </template>
+
+    <!-- Mobile Sources Modal Side Sheet (mounted outside tab Transition so switching tabs never traps an open dialog) -->
+    <ModalDialog
+      :open="Boolean(channel) && !isDesktop && tab === 'chats' && mobileSourcesOpen"
+      variant="sheet-left"
+      aria-label="白名单会话列表"
+      @close="mobileSourcesOpen = false"
+    >
+      <aside class="flex h-full min-h-0 w-full flex-col bg-surface-low">
+        <div class="flex items-center justify-between border-b border-outline-variant/50 px-5 py-4">
+          <span class="md-title-sm text-on-surface">白名单会话（{{ sources.length }}）</span>
+          <button
+            type="button"
+            data-modal-initial-focus
+            class="md-icon-btn h-8 w-8"
+            aria-label="关闭会话列表"
+            @click="mobileSourcesOpen = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+        <div class="space-y-2 border-b border-outline-variant/50 p-3.5">
+          <input
+            v-model="sourceQuery"
+            class="md-search-pill py-1.5 text-[13px]"
+            placeholder="筛选会话..."
+          />
+          <div class="md-connected-group p-0.5">
+            <button
+              v-for="opt in [
+                { id: 'all', label: '全部' },
+                { id: 'group', label: '群聊' },
+                { id: 'private', label: '私聊' },
+              ] as const"
+              :key="opt.id"
+              type="button"
+              class="md-connected-item px-2.5 py-1 text-[11px]"
+              :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
+              @click="sourceKind = opt.id"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+        <div class="flex-1 space-y-1 overflow-y-auto p-2.5 scroll-thin">
+          <button
+            v-for="item in filteredSources"
+            :key="item.conversation_id"
+            type="button"
+            class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left"
+            :class="
+              selected?.id === item.id
+                ? 'bg-secondary-container text-on-secondary-container'
+                : 'text-on-surface hover:bg-on-surface/[0.06]'
+            "
+            @click="selectSource(item)"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[13px] font-semibold">{{ item.display_name }}</div>
+              <div class="text-[11px] opacity-75">
+                {{ item.is_group ? "群聊" : "私聊" }} · {{ item.archived_count }} 条
+              </div>
+            </div>
+          </button>
+        </div>
+      </aside>
+    </ModalDialog>
+
+    <!-- Mobile Full-Screen Log Modal Sheet (mounted outside tab Transition) -->
+    <ModalDialog
+      :open="Boolean(channel) && !isDesktop && tab === 'runs' && mobileRunLogsOpen && !!activeRun"
+      variant="fullscreen"
+      aria-label="运行日志详情"
+      @close="mobileRunLogsOpen = false"
+    >
+      <div v-if="channel && activeRun" class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+        <RunLogViewer
+          :run="activeRun"
+          :channel-name="channel.name"
+          :time-zone="timeZone"
+          :logs="runLogs"
+          :loading="runLogsLoading"
+          :error="runLogsError"
+          :allow-partial-snapshot="allowPartialSnapshot"
+          show-close
+          @retry="retryRunLogs"
+          @close="mobileRunLogsOpen = false"
+        />
+      </div>
+    </ModalDialog>
 
     <!-- Scoped Archive Export Modal -->
     <ChannelExportModal

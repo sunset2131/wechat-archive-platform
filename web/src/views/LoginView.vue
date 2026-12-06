@@ -153,9 +153,6 @@ async function submit() {
         <div class="md-card rounded-[28px] p-7 shadow-m3-2 sm:p-8">
           <div class="mb-6">
             <h2 class="md-headline-md text-on-surface">管理员登录</h2>
-            <p class="md-body-sm mt-1.5 text-on-surface-variant">
-              请输入本机 <code class="rounded bg-surface-container px-1.5 py-0.5 font-mono text-[11.5px]">.env</code> 中配置的管理员凭据
-            </p>
           </div>
 
           <form class="space-y-4" @submit.prevent="submit">

@@ -131,7 +131,7 @@
 
 ## Step 9：交付与最终评审
 
-- `start.ps1`、`README-ARCHIVE.md`、`.env.example`、迁移/视图/角色脚本。
+- `start.ps1`、`README.md`、`.env.example`、迁移/视图/角色脚本。
 - 默认不采集；首次登录提示改密码；日志/数据库密码脱敏。
 - 最终 Codex 评审（设计/代码各最多 3 轮）；修复后给出启动命令、默认账号、验证结果。
 
