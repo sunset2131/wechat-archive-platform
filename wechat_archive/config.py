@@ -107,6 +107,11 @@ class Settings(BaseSettings):
         validation_alias="ARCHIVE_MAX_IMAGE_BYTES",
     )
 
+    @field_validator("max_messages_per_run", "test_database_url", mode="before")
+    @classmethod
+    def _blank_optional_value(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("database_url", "test_database_url")
     @classmethod
     def _validate_database_url(cls, value: str | None) -> str | None:

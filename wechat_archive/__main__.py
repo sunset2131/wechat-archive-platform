@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 import multiprocessing
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from alembic import command
@@ -46,17 +48,65 @@ def db_upgrade() -> None:
     ensure_bootstrap_data()
 
 
-def run_web() -> None:
+def run_web(managed_dir: Path | None = None) -> None:
     import uvicorn
 
     settings = get_settings()
-    uvicorn.run(
+    config = uvicorn.Config(
         "wechat_archive.main:app",
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
-        reload=False,
+        timeout_graceful_shutdown=10 if managed_dir is not None else None,
     )
+    server = uvicorn.Server(config)
+    if managed_dir is None:
+        server.run()
+        return
+
+    finished = threading.Event()
+    stop_file = managed_dir / "stop"
+    ready_file = managed_dir / "ready"
+
+    def watch_control_files() -> None:
+        ready = False
+        try:
+            while not finished.wait(0.2):
+                if stop_file.exists():
+                    logger.info("收到后台服务停止请求")
+                    server.should_exit = True
+                    return
+                if server.started and not ready:
+                    ready_file.touch()
+                    ready = True
+        except OSError:
+            logger.exception("无法访问后台服务控制目录，正在停止服务")
+            server.should_exit = True
+
+    watcher = threading.Thread(target=watch_control_files, name="archive-service-control")
+    watcher.start()
+    try:
+        server.run()
+    finally:
+        finished.set()
+        watcher.join()
+
+
+def launch_managed_service(control_dir: Path) -> None:
+    with (
+        (control_dir / "stdout.log").open("wb") as stdout,
+        (control_dir / "stderr.log").open("wb") as stderr,
+    ):
+        process = subprocess.Popen(
+            [sys.executable, "-u", "-X", "utf8", "-m", "wechat_archive", "--managed-dir", str(control_dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            close_fds=True,
+            # Venv redirectors and worker children inherit this windowless console.
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    print(process.pid)
 
 
 def _start_worker(stop_event) -> multiprocessing.Process:
@@ -101,10 +151,19 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="wechat-archive")
     parser.add_argument("--web-only", action="store_true", help="only run Web/API")
     parser.add_argument("--worker-only", action="store_true", help="only run collector worker")
+    parser.add_argument("--managed-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--launch-managed", type=Path, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command")
     db_parser = sub.add_parser("db", help="database commands")
     db_parser.add_argument("action", choices=["upgrade"], help="db action")
     args = parser.parse_args(argv)
+    if args.launch_managed is not None:
+        if sys.platform != "win32" or not args.launch_managed.is_dir():
+            parser.error("后台启动需要 Windows 和有效的服务控制目录")
+        launch_managed_service(args.launch_managed)
+        return
+    if args.managed_dir is not None and (args.command or args.worker_only or not args.managed_dir.is_dir()):
+        parser.error("后台启动需要有效的服务控制目录和 Web 进程")
 
     settings = get_settings()
     setup_logging(settings.log_level, settings.log_dir)
@@ -129,7 +188,7 @@ def main(argv: list[str] | None = None) -> None:
         stop_worker = multiprocessing.Event()
         worker = _start_worker(stop_worker)
     try:
-        run_web()
+        run_web(args.managed_dir)
     except KeyboardInterrupt:
         logger.info("收到关闭请求")
     finally:

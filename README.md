@@ -149,32 +149,23 @@ copy .env.example .env
 
 #### 启动服务
 
-在项目根目录执行 [`start.ps1`](start.ps1)（或运行 [`start.bat`](start.bat)）：
+在服务器本机或远程桌面的 PowerShell 中运行 [`start.ps1`](start.ps1)。脚本准备依赖、构建前端并升级数据库，随后在后台启动 Web 和采集 Worker。提示服务已就绪后即可关闭当前终端。
 
 ```powershell
 .\start.ps1
 ```
 
-`start.ps1` 会按顺序执行：
+| 命令 | 行为 |
+|---|---|
+| `.\start.ps1` | 构建前端、升级数据库并后台启动 |
+| `.\start.ps1 -SkipFrontendBuild` | 直接复用 `web\dist`，升级数据库并后台启动 |
+| `.\start.ps1 -Restart` | 停止后台服务，复用 `web\dist` 并后台启动 |
+| `.\start.ps1 -RebuildFrontend` | 先在临时目录构建前端，成功后停止旧服务并在后台启动新版 |
+| `.\start.ps1 -Stop` | 停止由当前安装目录启动的后台服务和采集 Worker |
+| `.\start.ps1 -Status` | 查看后台服务状态和日志位置 |
+| `.\start.ps1 -PrepareOnly` | 只准备依赖、构建前端和升级数据库 |
 
-1. 若 `.venv311` 不存在，调用 `py -3.11 -m venv .venv311` 并安装 `.[server,test]`；
-2. 若 `web\node_modules` 不存在，执行 `npm.cmd --prefix web install --no-audit --no-fund`；
-3. 执行 `npm.cmd --prefix web run build` 构建 `web\dist`；
-4. 执行 `.\.venv311\Scripts\python.exe -m wechat_archive db upgrade`（运行 Alembic 迁移、刷新 [`sql/readonly_views.sql`](sql/readonly_views.sql)、初始化管理员/通知默认配置并发现本机已初始化微信账号）；
-5. 同时启动 Web/API 服务与后台采集 Worker。
-
-其他启动参数：
-
-```powershell
-# 仅准备环境、构建前端与升级数据库，不启动常驻服务
-.\start.ps1 -PrepareOnly
-
-# 仅运行 Web/API（不启动采集 Worker）
-.\.venv311\Scripts\python.exe -m wechat_archive --web-only
-
-# 仅运行采集 Worker（不启动 Web/API）
-.\.venv311\Scripts\python.exe -m wechat_archive --worker-only
-```
+[`start.bat`](start.bat) 接受同样的参数。首次部署请构建前端，或者先放入已有的 `web\dist` 产物再使用 `-SkipFrontendBuild`。启动失败时查看 `.archive-runtime\stderr.log`，日常归档日志默认在 `logs\archive.log`。旧版在前台运行的实例需先在原窗口按 `Ctrl+C` 退出，后续由 `-Stop` 管理。
 
 服务就绪检查（无需认证）：
 
@@ -183,21 +174,18 @@ copy .env.example .env
 
 #### 更新服务
 
-1. 停止当前正在运行的归档服务。
+1. 如需更新 Python 后端代码，先运行 `.\start.ps1 -Stop`。
 2. 更新仓库代码（例如 `git pull`）。
 3. 注意：`start.ps1` 仅在 `.venv311` 或 `web\node_modules` **不存在**时自动安装依赖。如果本次更新修改了 [`pyproject.toml`](pyproject.toml) 或 [`web/package.json`](web/package.json)，请先手动刷新依赖：
 
 ```powershell
 .\.venv311\Scripts\python.exe -m pip install -e ".[server,test]"
-npm.cmd --prefix web install --no-audit --no-fund
+Push-Location .\web
+npm.cmd ci --include=dev --no-audit --no-fund
+Pop-Location
 ```
 
-4. 重新执行 `.\start.ps1`，脚本会自动重新构建前端、执行 `db upgrade` 并拉起服务。
-
-#### 停止服务
-
-- 在前台运行 `.\start.ps1` 或 `start.bat` 的终端中按 `Ctrl+C` 即可优雅停止：主进程会自动关闭通道独立端口监听器，并通过停止信号通知 Worker 退出（最多等待 10 秒优雅结束，超时后依次升级终止），同时清理本次运行的临时解密快照目录。
-- 重启前如更改了通道独立端口，确认原端口已释放后再启动 Web 服务。
+4. 运行 `.\start.ps1 -RebuildFrontend` 后台启动新版。只改 `.env` 时用 `.\start.ps1 -Restart` 即可。
 
 ### 6. 登录面板并创建首个归档通道
 

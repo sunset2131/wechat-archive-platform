@@ -39,6 +39,23 @@ def test_accepts_valid_ports():
     assert settings.port == 8787
 
 
+def test_optional_settings_accept_empty_dotenv_values(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARCHIVE_MAX_MESSAGES_PER_RUN", raising=False)
+    monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text('ARCHIVE_MAX_MESSAGES_PER_RUN="  "\nTEST_DATABASE_URL=\n', encoding="utf-8")
+    settings = Settings(_env_file=env_file, **_valid_kwargs())
+    assert settings.max_messages_per_run is None
+    assert settings.test_database_url is None
+
+    env_file.write_text("ARCHIVE_MAX_MESSAGES_PER_RUN=25\n", encoding="utf-8")
+    assert Settings(_env_file=env_file, **_valid_kwargs()).max_messages_per_run == 25
+
+    env_file.write_text("ARCHIVE_MAX_MESSAGES_PER_RUN=invalid\n", encoding="utf-8")
+    with pytest.raises(ValidationError, match="ARCHIVE_MAX_MESSAGES_PER_RUN"):
+        Settings(_env_file=env_file, **_valid_kwargs())
+
+
 def test_media_limits_and_directory_are_configurable(tmp_path):
     settings = Settings(
         **_valid_kwargs(media_dir=tmp_path / "media", max_image_bytes=64 * 1024 * 1024)
