@@ -57,9 +57,11 @@ def history(ctx, chat_name, limit, offset, start_time, end_time, fmt, msg_type, 
         chat_ctx, names, app.display_name_fn,
         start_ts=start_ts, end_ts=end_ts, limit=limit, offset=offset,
         msg_type_filter=type_filter, resolve_media=media, db_dir=app.db_dir,
+        structured=(fmt == 'json'),
     )
 
     if fmt == 'json':
+        message_records = lines
         output({
             'chat': chat_ctx['display_name'],
             'username': chat_ctx['username'],
@@ -70,7 +72,9 @@ def history(ctx, chat_name, limit, offset, start_time, end_time, fmt, msg_type, 
             'start_time': start_time or None,
             'end_time': end_time or None,
             'type': msg_type or None,
-            'messages': lines,
+            'message_schema_version': 2,
+            'messages': [record['text'] for record in message_records],
+            'message_records': message_records,
             'failures': failures if failures else None,
         }, 'json')
     else:

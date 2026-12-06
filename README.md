@@ -1,5 +1,7 @@
 # WeChat CLI
 
+> 二开版：微信聊天归档服务器（PostgreSQL + Web 面板 + 定时抓取）见 [README-ARCHIVE.md](README-ARCHIVE.md)。
+
 一个本地命令行工具，用于查询和导出电脑上的微信数据。支持会话、聊天记录、联系人、群成员、收藏、未读消息、搜索、统计和 HTML/Markdown 导出。
 
 所有数据都在本机处理。初始化时提取的数据库密钥保存在本机，请勿分享 `~/.wechat-cli/all_keys.json`。

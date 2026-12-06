@@ -15,6 +15,7 @@ npm/platforms/*/bin/
 
 # Virtual environments
 .venv/
+.venv311/
 venv/
 ENV/
 
@@ -38,10 +39,29 @@ Thumbs.db
 *.json
 !pyproject.toml
 !npm/**/package.json
+!web/package.json
+!web/package-lock.json
+!web/tsconfig*.json
+!web/**/*.json
+
+# Local runtime / secrets
+.env
+.env.*
+!.env.example
+logs/
+.pytest_cache/
+.ruff_cache/
+web/node_modules/
+web/dist/
+*.log
 
 # Temp files
+.archive-*
 *.tmp
 *.bak
+
+# Archive test artifacts
+.archive-tmp/
 
 # Distribution folder exe (built locally)
 wechat-cli-dist/*.exe

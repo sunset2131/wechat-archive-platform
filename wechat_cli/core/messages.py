@@ -48,6 +48,19 @@ def _is_safe_msg_table_name(table_name):
     return bool(re.fullmatch(r'Msg_[0-9a-f]{32}', table_name))
 
 
+def _normalize_message_db_key(rel_key):
+    normalized = rel_key.replace('\\', '/').strip('/')
+    parts = [part for part in normalized.split('/') if part]
+    if len(parts) < 2 or parts[0].lower() != 'message':
+        raise ValueError(f'非法消息数据库路径: {rel_key}')
+    if any(part in ('.', '..') for part in parts):
+        raise ValueError(f'非法消息数据库路径: {rel_key}')
+    filename = parts[-1].lower()
+    if not re.fullmatch(r'(?:biz_)?message_\d+\.db', filename):
+        raise ValueError(f'非法消息数据库路径: {rel_key}')
+    return '/'.join(parts[:-1] + [filename])
+
+
 def _find_msg_tables_for_user(username, msg_db_keys, cache):
     table_hash = hashlib.md5(username.encode()).hexdigest()
     table_name = f"Msg_{table_hash}"
@@ -67,7 +80,12 @@ def _find_msg_tables_for_user(username, msg_db_keys, cache):
             if not exists:
                 continue
             max_ct = conn.execute(f"SELECT MAX(create_time) FROM [{table_name}]").fetchone()[0] or 0
-            matches.append({'db_path': path, 'table_name': table_name, 'max_create_time': max_ct})
+            matches.append({
+                'db_path': path,
+                'source_db': _normalize_message_db_key(rel_key),
+                'table_name': table_name,
+                'max_create_time': max_ct,
+            })
         except Exception:
             pass
         finally:
@@ -439,11 +457,11 @@ def _query_messages(conn, table_name, start_ts=None, end_ts=None, keyword='', li
     clauses, params = _build_message_filters(start_ts, end_ts, keyword, msg_type_filter)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ''
     sql = f"""
-        SELECT local_id, local_type, create_time, real_sender_id, message_content,
+        SELECT local_id, server_id, local_type, create_time, real_sender_id, message_content,
                WCDB_CT_message_content
         FROM [{table_name}]
         {where_sql}
-        ORDER BY create_time ASC
+        ORDER BY create_time DESC, local_id DESC
     """
     if limit is None:
         return conn.execute(sql, params).fetchall()
@@ -509,7 +527,8 @@ def resolve_chat_context(chat_name, msg_db_keys, cache, decrypted_dir):
     primary = message_tables[0]
     return {
         'query': chat_name, 'username': username, 'display_name': display_name,
-        'db_path': primary['db_path'], 'table_name': primary['table_name'],
+        'db_path': primary['db_path'], 'source_db': primary['source_db'],
+        'table_name': primary['table_name'],
         'message_tables': message_tables, 'is_group': '@chatroom' in username,
     }
 
@@ -517,11 +536,16 @@ def resolve_chat_context(chat_name, msg_db_keys, cache, decrypted_dir):
 def _iter_table_contexts(ctx):
     tables = ctx.get('message_tables') or []
     if not tables and ctx.get('db_path') and ctx.get('table_name'):
-        tables = [{'db_path': ctx['db_path'], 'table_name': ctx['table_name']}]
+        tables = [{
+            'db_path': ctx['db_path'],
+            'source_db': ctx.get('source_db'),
+            'table_name': ctx['table_name'],
+        }]
     for table in tables:
         yield {
             'query': ctx['query'], 'username': ctx['username'], 'display_name': ctx['display_name'],
-            'db_path': table['db_path'], 'table_name': table['table_name'],
+            'db_path': table['db_path'], 'source_db': table.get('source_db'),
+            'table_name': table['table_name'],
             'is_group': ctx['is_group'],
             'self_username': ctx.get('self_username', ''),  # 添加这个字段
         }
@@ -545,8 +569,12 @@ def _page_ranked_entries(entries, limit, offset):
 
 # ---- 构建行 ----
 
-def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
-    local_id, local_type, create_time, real_sender_id, content, ct = row
+def _build_history_record(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
+    local_id, server_id, local_type, create_time, real_sender_id, content, ct = row
+    local_id = int(local_id)
+    server_id = int(server_id or 0)
+    local_type = int(local_type or 0)
+    create_time = int(create_time)
     time_str = datetime.fromtimestamp(create_time).strftime('%Y-%m-%d %H:%M')
     content = decompress_content(content, ct)
     if content is None:
@@ -559,13 +587,53 @@ def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolv
         real_sender_id, sender, ctx['is_group'], ctx['username'], ctx['display_name'], names, id_to_username, display_name_fn,
         self_username=ctx.get('self_username', '')
     )
-    if sender_label:
-        return create_time, f'[{time_str}] {sender_label}: {text}'
-    return create_time, f'[{time_str}] {text}'
+    sender_username = id_to_username.get(real_sender_id, '')
+    line = f'[{time_str}] {sender_label}: {text}' if sender_label else f'[{time_str}] {text}'
+    return {
+        'server_id': str(server_id) if server_id else None,
+        'source_db': ctx.get('source_db'),
+        'local_id': local_id,
+        'local_type': local_type,
+        'create_time': create_time,
+        'time': time_str,
+        'sender': sender_label or '',
+        'sender_username': sender_username,
+        'content': text,
+        'msg_type': format_msg_type(local_type),
+        'text': line,
+    }
+
+
+def _build_history_line(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
+    record = _build_history_record(
+        row, ctx, names, id_to_username, display_name_fn,
+        resolve_media=resolve_media, db_dir=db_dir,
+    )
+    return record['create_time'], record['text']
+
+
+def _page_history_records(records, limit, offset):
+    ordered = sorted(
+        records,
+        key=lambda item: (
+            item['create_time'], item['local_id'], item.get('source_db') or '',
+            item.get('server_id') or '',
+        ),
+        reverse=True,
+    )
+    if limit is None:
+        paged = ordered[offset:]
+    else:
+        paged = ordered[offset:offset + limit]
+    paged.sort(key=lambda item: (
+        item['create_time'], item['local_id'], item.get('source_db') or '',
+        item.get('server_id') or '',
+    ))
+    return paged
 
 
 def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolve_media=False, db_dir=None):
-    local_id, local_type, create_time, real_sender_id, content, ct = row
+    local_id, _server_id, local_type, create_time, real_sender_id, content, ct = row
     content = decompress_content(content, ct)
     if content is None:
         return None
@@ -589,7 +657,7 @@ def _build_search_entry(row, ctx, names, id_to_username, display_name_fn, resolv
 
 # ---- 聊天记录查询 ----
 
-def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None):
+def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None, limit=20, offset=0, msg_type_filter=None, resolve_media=False, db_dir=None, structured=False):
     collected = []
     failures = []
     candidate_limit = _candidate_page_size(limit, offset)
@@ -608,7 +676,7 @@ def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None
                     fetch_offset += len(rows)
                     for row in rows:
                         try:
-                            collected.append(_build_history_line(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir))
+                            collected.append(_build_history_record(row, table_ctx, names, id_to_username, display_name_fn, resolve_media=resolve_media, db_dir=db_dir))
                         except Exception as e:
                             failures.append(f"local_id={row[0]}: {e}")
                         if len(collected) - before >= candidate_limit:
@@ -618,8 +686,10 @@ def collect_chat_history(ctx, names, display_name_fn, start_ts=None, end_ts=None
         except Exception as e:
             failures.append(f"{table_ctx['db_path']}: {e}")
 
-    paged = _page_ranked_entries(collected, limit, offset)
-    return [line for _, line in paged], failures
+    paged = _page_history_records(collected, limit, offset)
+    if structured:
+        return paged, failures
+    return [record['text'] for record in paged], failures
 
 
 # ---- 搜索查询 ----
