@@ -77,6 +77,7 @@ def _upsert_reference(
     asset: MediaAsset | None = None,
     error_summary: str | None = None,
     recovery_hint: str | None = None,
+    allow_downgrade: bool = False,
 ) -> MessageMedia:
     item = db.scalar(
         select(MessageMedia).where(
@@ -87,6 +88,11 @@ def _upsert_reference(
     if item is None:
         item = MessageMedia(message_id=message_id, variant=variant, status=status)
         db.add(item)
+    elif item.status == "available" and status != "available" and not allow_downgrade:
+        # A half-written or temporarily unreadable attachment must never erase
+        # an image that was already archived and verified. Re-scanning the same
+        # message later must keep the good copy.
+        return item
     item.asset_id = asset.id if asset else None
     item.status = status
     item.error_summary = error_summary[:500] if error_summary else None

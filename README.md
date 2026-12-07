@@ -295,6 +295,30 @@ Pop-Location
    - **白名单版本保护**：回填仅扫描当前通道白名单内已归档图片消息；若回填期间修改了通道白名单，任务会自动中止并提示重新启动。
    - 完成后可点击 **「刷新会话图片」** 立即刷新当前阅读界面。
 
+### 客户端辅助补采（`media_warmup`）
+
+当图片消息已经入库、但原图从未被微信下载到本机时，回填只能反复得到 `not_downloaded`。补采工具提供两步：先把本机任何位置的字节按 MD5 找回，再（可选）让微信客户端自己下载。
+
+```powershell
+# 1) 看还缺哪些图：按会话 + 月份分组
+.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup plan
+
+# 2) 全量解码本机 msg/attach、cache、temp，按消息 MD5 找回（默认 dry-run）
+.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup sweep --month 2026-11
+.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup sweep --month 2026-11 --apply
+
+# 3) 引导模式：你在微信里逐张打开，工具每 5 秒检查并自动入库
+.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup guided --apply --minutes 30
+```
+
+约束：
+
+- `sweep` / `guided --apply` 会取 `wechat-image-warmup:<wxid>` 的数据库会话锁；存在 `pending` / `running` 的图片回填任务时拒绝执行（退出码 `3`）。
+- 不匹配 MD5 的文件一律不入库；已经 `available` 的记录不会被半写入文件降级。
+- 不修改微信配置、不注入进程、不读取登录凭据；`guided` 不操作微信界面。
+- 多账号时必须用 `--account <wxid>` 指定；`plan --json` 适合脚本消费。
+- 客户端 UI 驱动（Phase 1）默认未接线：只有 `plan` 跑完仍缺较多图片、且你接受“打开会话会把消息置为已读”时再评估。
+
 ### 磁盘目录与 PostgreSQL 的关系
 
 | 存储位置 | 存放内容 | 生命周期与注意事项 |
