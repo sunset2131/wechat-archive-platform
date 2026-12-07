@@ -7,7 +7,12 @@ from collections import defaultdict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..archive.media import _account_keys_path, process_message_image
+from ..archive.media import (
+    _account_config_path,
+    _account_keys_path,
+    process_message_image,
+)
+from ..config import get_settings
 from ..collector.image_index import indexed_image_paths
 from ..db.models import Account, Conversation, Message
 from ..logging import get_logger
@@ -135,3 +140,82 @@ def harvest_available(db: Session, targets: list[WarmupTarget]) -> list[str]:
     if ingested:
         db.commit()
     return ready
+
+
+def learn_xor_key(db: Session, account: Account) -> int | None:
+    """Recover the account-wide XOR key from one already archived image.
+
+    ``decode_image`` brute-forces 0..255 when the key is unknown and caches the
+    winner; reading that cache back makes every later file a single decrypt.
+    """
+    from ..collector.media import _verified_xor_cache, decode_image
+    from ..db.models import MessageMedia
+    from ..collector.image_index import indexed_image_paths
+    import hashlib
+
+    row = db.execute(
+        select(Message, Conversation.username)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(
+            MessageMedia,
+            (MessageMedia.message_id == Message.id)
+            & (MessageMedia.variant == "original")
+            & (MessageMedia.status == "available"),
+        )
+        .where(Message.account_id == account.id, Message.base_type == 3)
+        .limit(1)
+    ).first()
+    if row is None:
+        return None
+    message, username = row
+    digest = str((message.content_json or {}).get("md5") or "").strip().lower()
+    db_root = _db_root(account)
+    if not digest or db_root is None:
+        return None
+    talker_hash = hashlib.md5(username.encode("utf-8")).hexdigest()
+    paths = indexed_image_paths(db_root, _account_keys_path(account), talker_hash, digest)
+    if not paths:
+        return None
+    root = _db_root(account)
+    root = root.parent if root is not None and root.name.lower() == "db_storage" else root
+    path = root / "msg" / "attach" / paths[0] if root is not None else None
+    if path is None or not path.is_file():
+        return None
+    result = decode_image(
+        path,
+        max_bytes=get_settings().max_image_bytes,
+        account_config=_account_config_path(account),
+        wechat_root=root,
+        expected_md5=digest,
+    )
+    if result.status != "available":
+        return None
+    for (_root, _key), value in _verified_xor_cache.items():
+        return int(value)
+    return None
+
+
+def remember_xor_key(config_path, value: int) -> None:
+    """Persist the verified account-wide XOR key next to image_key.
+
+    WeChat XORs the tail of every 4.x attachment with one account key. Guessing
+    it per file fails on WXGF data that does not end in 00/FFD9, so the first
+    verified key is cached in the same local config as image_key.
+    """
+    import json
+
+    try:
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict):
+        return
+    if payload.get("image_xor_key") == value:
+        return
+    payload["image_xor_key"] = int(value)
+    try:
+        config_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        logger.debug("无法写入 image_xor_key", exc_info=False)

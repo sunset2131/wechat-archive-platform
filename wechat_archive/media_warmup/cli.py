@@ -20,8 +20,12 @@ from ..db.models import Account, MediaBackfill
 from ..db.session import advisory_session, session_scope
 from ..logging import get_logger, setup_logging
 from ..config import get_settings
+import hashlib
+
 from .plan import WarmupTarget, build_plan, filter_targets
 from .sweep import mark_expired, sweep_missing
+from .viewer import WindowsViewerWalker, walk_viewer
+from .harvest import learn_xor_key, remember_xor_key
 
 logger = get_logger(__name__)
 
@@ -102,6 +106,18 @@ def _account_row(db, wxid: str) -> Account:
     return account
 
 
+def _ensure_xor_key(db, account, config_path) -> int | None:
+    from ..collector.media import _image_key_config
+
+    configured = _image_key_config(config_path).get("xor_key")
+    if isinstance(configured, int) and 0 <= configured <= 255:
+        return configured
+    learned = learn_xor_key(db, account)
+    if learned is not None and config_path is not None:
+        remember_xor_key(config_path, learned)
+    return learned
+
+
 def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) -> int:
     active = _active_backfill()
     if active is not None and args.apply:
@@ -110,6 +126,9 @@ def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str)
     with advisory_session(f"wechat-image-warmup:{wxid}") as db:
         if args.apply:
             account = _account_row(db, wxid)
+            from ..archive.media import _account_config_path
+
+            xor_key = _ensure_xor_key(db, account, _account_config_path(account))
             remaining = [target for target in targets if target.account_wxid == wxid]
             result = sweep_missing(
                 db,
@@ -118,6 +137,7 @@ def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str)
                 apply=True,
                 max_files=args.max_files,
                 max_file_bytes=args.max_file_bytes,
+                xor_key=xor_key,
             )
             print(
                 f"扫描 {result.scanned_files} 个文件，解码 {result.decoded_files}，"
@@ -171,6 +191,13 @@ def _run_guided(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str
     total_matched = 0
     with advisory_session(f"wechat-image-warmup:{wxid}") as db:
         account = _account_row(db, wxid)
+        from ..archive.media import _account_config_path
+
+        xor_key = (
+            _ensure_xor_key(db, account, _account_config_path(account))
+            if args.apply
+            else None
+        )
         while remaining and time.monotonic() < deadline:
             result = sweep_missing(
                 db,
@@ -179,6 +206,7 @@ def _run_guided(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str
                 apply=bool(args.apply),
                 max_files=args.max_files,
                 max_file_bytes=args.max_file_bytes,
+                xor_key=xor_key,
             )
             if result.matched:
                 done = set(result.matched)
@@ -198,6 +226,90 @@ def _run_guided(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str
         print(f"超时结束，仍有 {len(remaining)} 张未找到")
         return EXIT_OK
     print("全部补齐")
+    return EXIT_OK
+
+
+def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) -> int:
+    """Walk an already-open image viewer with the arrow keys and ingest what lands."""
+    if not args.apply:
+        print("walk 会驱动查看器并写入归档，请显式加 --apply（可先 plan 查看清单）", file=sys.stderr)
+        return EXIT_USAGE
+    active = _active_backfill()
+    if active is not None:
+        print(f"已有回填任务 #{active} 在运行，先暂停/结束后再补采", file=sys.stderr)
+        return EXIT_BUSY
+    remaining = [target for target in targets if target.account_wxid == wxid]
+    if not remaining:
+        print("没有待补采图片")
+        return EXIT_OK
+    started_at = time.time() - 5
+    print(f"准备走查：还缺 {len(remaining)} 张。请保持微信图片查看器在前台；Ctrl+C 停止。")
+    harvested_total: list[str] = []
+    with advisory_session(f"wechat-image-warmup:{wxid}") as db:
+        account = _account_row(db, wxid)
+        from ..archive.media import _account_config_path
+
+        xor_key = _ensure_xor_key(db, account, _account_config_path(account))
+
+        talker_hash = None
+        if args.conversation:
+            talker_hash = hashlib.md5(args.conversation.encode("utf-8")).hexdigest()
+
+        def harvest() -> list[str]:
+            nonlocal remaining
+            result = sweep_missing(
+                db,
+                account,
+                remaining,
+                apply=True,
+                max_files=args.max_files,
+                max_file_bytes=args.max_file_bytes,
+                since=started_at,
+                talker_hash=talker_hash,
+                xor_key=xor_key,
+            )
+            done = set(result.matched)
+            if done:
+                remaining = [target for target in remaining if target.md5 not in done]
+                harvested_total.extend(sorted(done))
+                print(f"入库 {len(done)} 张，剩余 {len(remaining)} 张")
+            return list(done)
+
+        walk_result = walk_viewer(
+            remaining,
+            WindowsViewerWalker(),
+            harvest,
+            max_steps=args.steps,
+            max_minutes=args.minutes,
+            step_seconds=args.step_seconds,
+            harvest_every=args.harvest_every,
+            close_on_exit=not args.keep_open,
+        )
+        if remaining:
+            sweep_missing(
+                db,
+                account,
+                remaining,
+                apply=True,
+                since=started_at,
+                talker_hash=talker_hash,
+                xor_key=xor_key,
+            )
+    _write_summary(
+        {
+            "mode": "walk",
+            "account": wxid,
+            "steps": walk_result.steps,
+            "harvested": len(harvested_total),
+            "remaining": len(remaining),
+            "stop_reason": walk_result.stop_reason,
+            "duration_seconds": walk_result.duration_seconds,
+        }
+    )
+    print(
+        f"走查结束：原因={walk_result.stop_reason} 步数={walk_result.steps} "
+        f"补回={len(harvested_total)} 剩余={len(remaining)}"
+    )
     return EXIT_OK
 
 
@@ -232,6 +344,21 @@ def build_parser() -> argparse.ArgumentParser:
     guided.add_argument("--max-files", type=int, default=None)
     guided.add_argument("--max-file-bytes", type=int, default=64 * 1024 * 1024)
     guided.set_defaults(func="guided")
+
+    walk = sub.add_parser(
+        "walk",
+        parents=[common],
+        help="用方向键走查已打开的微信图片查看器（需先手动打开查看器）",
+    )
+    walk.add_argument("--apply", action="store_true", help="必须显式指定，才会入库")
+    walk.add_argument("--steps", type=int, default=3000)
+    walk.add_argument("--minutes", type=float, default=45.0)
+    walk.add_argument("--step-seconds", type=float, default=0.45)
+    walk.add_argument("--harvest-every", type=int, default=40)
+    walk.add_argument("--max-files", type=int, default=None)
+    walk.add_argument("--max-file-bytes", type=int, default=64 * 1024 * 1024)
+    walk.add_argument("--keep-open", action="store_true", help="结束时保留查看器")
+    walk.set_defaults(func="walk")
     return parser
 
 
@@ -256,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_sweep(args, targets, wxid)
     if args.command == "guided":
         return _run_guided(args, targets, wxid)
+    if args.command == "walk":
+        return _run_walk(args, targets, wxid)
     return EXIT_USAGE
 
 

@@ -72,9 +72,25 @@ http://vweixinf.tc.qq.com/110/2040x/stodownload?m=<content-md5>&filekey=<DER>&hy
 
 写入路径：`_save_decoded`（内容寻址 + `message_media` upsert），入库前必须 MD5 命中。
 
-### Phase 1（未接线，代码保留在 `driver.py`/`runner.py`）
+### Phase 1（`walk`，已实现并验证）
 
-只有满足门槛才把它接到 CLI。设计保持不变：
+实测发现：查看器打开后，**只用方向键**向后翻页就会让客户端把经过的每张图下载到
+`msg/attach/<talker>/<月>/Img/`。因此 Phase 1 从“点击图库 + 点开图片”降级成
+“只发送方向键”，比原设计安全得多：
+
+- 不点击任何按钮，误触通话/发送/删除/清空的风险为零；
+- 不依赖图库坐标，只需要查看器窗口存在；
+- 前台不是微信或查看器关闭即停。
+
+代价：需要人工先打开任意一张目标会话的图片；走到目标月份需要翻页（实测每步约
+0.42s，几百步可跨越多天）。
+
+`walk` 的停止条件：单次 180 分钟、4000 步、连续 240 秒无新增目标 MD5、前台丢失、
+查看器关闭。每 100 步做一次“仅本会话目录 + 仅新文件”的增量解码，命中即入库。
+
+原始 `driver.py` / `runner.py`（点击式自动导航）保留为 Phase 2 参考，不接线。
+
+原设计保持不变（仅存档）：
 
 - 驱动接口：`attach / open_conversation / open_gallery / open_first_image / step / foreground_ok / close`。
 - 所有坐标由窗口矩形相对计算；进程级 `PER_MONITOR_AWARE_V2`。

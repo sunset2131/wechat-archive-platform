@@ -22,7 +22,17 @@ from ..archive.media import (
     _save_decoded,
     _upsert_reference,
 )
-from ..collector.media import decode_image
+from ..collector.media import (
+    V4_FIXED_KEY,
+    V4_HEADER_DYNAMIC,
+    V4_HEADER_FIXED,
+    MediaDecodeError,
+    _decrypt_aes_ecb,
+    _image_key_config,
+    _xor_tables,
+    decode_image,
+    image_mime,
+)
 from ..config import get_settings
 from ..db.models import Account, Message
 from ..logging import get_logger
@@ -53,9 +63,27 @@ def _wechat_root(account: Account) -> Path | None:
     return root.parent if root.name.lower() == "db_storage" else root
 
 
-def iter_media_files(root: Path, *, max_files: int | None = None) -> Iterable[Path]:
-    """Yield candidate files from the three places WeChat stores images."""
-    bases = (root / "msg" / "attach", root / "cache", root / "temp")
+def iter_media_files(
+    root: Path,
+    *,
+    max_files: int | None = None,
+    since: float | None = None,
+    talker_hash: str | None = None,
+) -> Iterable[Path]:
+    """Yield candidate files from the three places WeChat stores images.
+
+    ``talker_hash`` narrows the walk to one conversation's attachment and bubble
+    directories, which keeps a per-step harvest in the sub-second range.
+    """
+    if talker_hash:
+        attach = root / "msg" / "attach" / talker_hash
+        bases = [attach] if attach.is_dir() else []
+        for month_dir in (root / "cache").glob("*"):
+            candidate = month_dir / "Message" / talker_hash
+            if candidate.is_dir():
+                bases.append(candidate)
+    else:
+        bases = (root / "msg" / "attach", root / "cache", root / "temp")
     seen = 0
     for base in bases:
         if not base.is_dir():
@@ -68,10 +96,56 @@ def iter_media_files(root: Path, *, max_files: int | None = None) -> Iterable[Pa
                     continue
                 if _is_redirected(path):
                     continue
+                if since is not None:
+                    try:
+                        if path.stat().st_mtime < since:
+                            continue
+                    except OSError:
+                        continue
                 seen += 1
                 if max_files is not None and seen > max_files:
                     return
                 yield path
+
+
+def _plaintext_candidates(
+    data: bytes, keys: list[bytes], xor_key: int | None = None
+) -> Iterable[bytes]:
+    """Decode just enough to hash a 4.x attachment without running ffmpeg.
+
+    The storage path still goes through ``decode_image`` (which converts WXGF
+    and re-verifies); this fast path only decides whether a file is interesting.
+    """
+    if data[:6] not in (V4_HEADER_FIXED, V4_HEADER_DYNAMIC):
+        yield data
+        return
+    if len(data) < 15:
+        return
+    aes_size = int.from_bytes(data[6:10], "little")
+    xor_size = int.from_bytes(data[10:14], "little")
+    body = data[15:]
+    aligned = aes_size + 16 - aes_size % 16 if aes_size else 0
+    if aligned > len(body) or xor_size > len(body) - aligned:
+        return
+    encrypted = body[:aligned]
+    remaining = body[aligned:]
+    raw_length = len(remaining) - xor_size
+    tail = remaining[raw_length:]
+    attempts = [V4_FIXED_KEY] if data[:6] == V4_HEADER_FIXED else keys
+    for key in attempts:
+        try:
+            head = _decrypt_aes_ecb(encrypted, key)
+        except MediaDecodeError:
+            continue
+        if len(head) != aes_size:
+            continue
+        prefix = head + remaining[:raw_length]
+        if not tail:
+            yield prefix
+            continue
+        guesses = {xor_key} if xor_key is not None else {0x37, tail[-1], tail[-1] ^ 0xD9}
+        for guess in guesses:
+            yield prefix + tail.translate(_xor_tables[guess])
 
 
 def _is_redirected(path: Path) -> bool:
@@ -90,6 +164,9 @@ def sweep_missing(
     apply: bool = False,
     max_files: int | None = None,
     max_file_bytes: int = _DEFAULT_MAX_FILE_BYTES,
+    since: float | None = None,
+    talker_hash: str | None = None,
+    xor_key: int | None = None,
 ) -> SweepResult:
     """Decode local files and archive every one whose MD5 matches a target."""
     result = SweepResult()
@@ -109,7 +186,12 @@ def sweep_missing(
     account_config = _account_config_path(account)
     settings = get_settings()
 
-    for path in iter_media_files(root, max_files=max_files):
+    key_config = _image_key_config(account_config)
+    keys = list(key_config.get("keys") or [])
+    configured_xor = key_config.get("xor_key")
+    if xor_key is None and isinstance(configured_xor, int) and 0 <= configured_xor <= 255:
+        xor_key = configured_xor
+    for path in iter_media_files(root, max_files=max_files, since=since, talker_hash=talker_hash):
         result.scanned_files += 1
         try:
             size = path.stat().st_size
@@ -120,27 +202,41 @@ def sweep_missing(
         if size > max_file_bytes:
             result.skipped_large += 1
             continue
-        decoded = decode_image(
-            path,
-            max_bytes=settings.max_image_bytes,
-            account_config=account_config,
-            wechat_root=root,
-        )
-        if decoded.status != "available" or decoded.data is None:
+        try:
+            data = path.read_bytes()
+        except OSError:
             continue
-        result.decoded_files += 1
-        digest = hashlib.md5(decoded.data).hexdigest()
-        target = wanted.get(digest)
-        if target is None:
+        digest = None
+        attempted = False
+        for plaintext in _plaintext_candidates(data, keys, xor_key):
+            attempted = True
+            candidate = hashlib.md5(plaintext).hexdigest()
+            if candidate in wanted:
+                digest = candidate
+                break
+        if attempted:
+            result.decoded_files += 1
+        if digest is None:
             continue
+        target = wanted[digest]
         message = messages.get(target.message_id)
         if message is None:
             continue
-        result.matched.append(digest)
-        wanted.pop(digest, None)
         if apply:
+            decoded = decode_image(
+                path,
+                max_bytes=settings.max_image_bytes,
+                account_config=account_config,
+                wechat_root=root,
+                expected_md5=digest,
+            )
+            if decoded.status != "available" or decoded.data is None:
+                logger.debug("图片 %s 复核未通过：%s", target.md5[:8], decoded.status)
+                continue
             _save_decoded(db, message, "original", decoded)
             logger.info("本地扫描补回图片：消息 %s", message.id)
+        result.matched.append(digest)
+        wanted.pop(digest, None)
         if not wanted:
             break
     if apply and result.matched:

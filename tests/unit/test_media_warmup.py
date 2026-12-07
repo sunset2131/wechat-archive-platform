@@ -289,3 +289,61 @@ def test_runner_reports_missing_client():
     driver = _Driver(attach=False)
     result = run_warmup([_target("a" * 32)], driver, lambda: [], "AI小组")
     assert result.stop_reason == "client_unavailable"
+
+
+def test_plaintext_candidates_decodes_v2_with_known_keys():
+    import struct
+
+    from Crypto.Cipher import AES
+
+    from wechat_archive.collector.media import V4_HEADER_DYNAMIC
+    from wechat_archive.media_warmup.sweep import _plaintext_candidates
+
+    key = b"0123456789abcdef"
+    xor_key = 0x42
+    plaintext = b"wxgf" + b"\x00" * 28 + b"tail-data" + b"\x00" * 16
+    aes_size = 32
+    padded = plaintext[:aes_size]
+    pad = 16 - len(padded) % 16
+    encrypted = AES.new(key, AES.MODE_ECB).encrypt(padded + bytes([pad]) * pad)
+    rest = bytes(byte ^ xor_key for byte in plaintext[aes_size:])
+    body = encrypted + rest
+    data = (
+        V4_HEADER_DYNAMIC
+        + struct.pack("<I", aes_size)
+        + struct.pack("<I", len(rest))
+        + b"\x01"
+        + body
+    )
+
+    candidates = list(_plaintext_candidates(data, [key], xor_key))
+
+    assert plaintext in candidates
+
+
+def test_plaintext_candidates_falls_back_to_guesses():
+    import struct
+
+    from Crypto.Cipher import AES
+
+    from wechat_archive.collector.media import V4_HEADER_DYNAMIC
+    from wechat_archive.media_warmup.sweep import _plaintext_candidates
+
+    key = b"0123456789abcdef"
+    plaintext = b"\xff\xd8\xff" + b"jpeg-body-payload" + b"\xff\xd9"
+    aes_size = 16
+    pad = AES.block_size
+    encrypted = AES.new(key, AES.MODE_ECB).encrypt(plaintext[:aes_size] + bytes([pad]) * pad)
+    rest = bytes(byte ^ 0x5A for byte in plaintext[aes_size:])
+    data = (
+        V4_HEADER_DYNAMIC
+        + struct.pack("<I", aes_size)
+        + struct.pack("<I", len(rest))
+        + b"\x01"
+        + encrypted
+        + rest
+    )
+
+    candidates = list(_plaintext_candidates(data, [key]))
+
+    assert plaintext in candidates

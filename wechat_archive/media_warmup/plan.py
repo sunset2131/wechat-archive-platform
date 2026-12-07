@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,6 +13,21 @@ from sqlalchemy.orm import Session
 from ..db.models import Account, ChannelSource, Conversation, Message, MessageMedia
 
 _MD5_LEN = 32
+
+
+def _settings_timezone() -> ZoneInfo:
+    from ..config import get_settings
+
+    try:
+        return ZoneInfo(get_settings().timezone)
+    except Exception:
+        return ZoneInfo("UTC")
+
+
+def _local(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).astimezone(_settings_timezone())
+    return value.astimezone(_settings_timezone())
 
 
 @dataclass(frozen=True)
@@ -25,7 +41,7 @@ class WarmupTarget:
 
     @property
     def month(self) -> str:
-        return self.created_at.strftime("%Y-%m")
+        return _local(self.created_at).strftime("%Y-%m")
 
 
 @dataclass
@@ -111,9 +127,10 @@ def build_plan(
         query = query.where(Conversation.username == conversation_username)
     query = query.order_by(Message.create_time)
     if month:
-        query = query.where(
-            Message.create_time >= datetime.fromisoformat(f"{month}-01"),
-        ).where(Message.create_time < _next_month(month))
+        start = datetime.fromisoformat(f"{month}-01").replace(tzinfo=_settings_timezone())
+        query = query.where(Message.create_time >= start).where(
+            Message.create_time < _next_month(month)
+        )
 
     plan = WarmupPlan()
     for message_id, content_json, created_at, username, display_name, wxid in db.execute(query):
@@ -135,9 +152,10 @@ def build_plan(
 
 def _next_month(month: str) -> datetime:
     year, number = (int(part) for part in month.split("-", 1))
+    tz = _settings_timezone()
     if number >= 12:
-        return datetime(year + 1, 1, 1)
-    return datetime(year, number + 1, 1)
+        return datetime(year + 1, 1, 1, tzinfo=tz)
+    return datetime(year, number + 1, 1, tzinfo=tz)
 
 
 def filter_targets(

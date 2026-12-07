@@ -309,13 +309,19 @@ Pop-Location
 
 # 3) 引导模式：你在微信里逐张打开，工具每 5 秒检查并自动入库
 .\.venv311\Scripts\python.exe -m wechat_archive.media_warmup guided --apply --minutes 30
+
+# 4) 走查模式：先在微信里打开任意一张图片（图片查看器），工具只用方向键向后翻
+.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup walk --apply --conversation 47916535267@chatroom
 ```
+
+`walk` 只发送方向键，不点击任何按钮，也不会发送消息；它要求微信保持前台，焦点丢失即停。打开查看器本身会把该会话标为已读，这是唯一副作用。
 
 约束：
 
 - `sweep` / `guided --apply` 会取 `wechat-image-warmup:<wxid>` 的数据库会话锁；存在 `pending` / `running` 的图片回填任务时拒绝执行（退出码 `3`）。
 - 不匹配 MD5 的文件一律不入库；已经 `available` 的记录不会被半写入文件降级。
-- 不修改微信配置、不注入进程、不读取登录凭据；`guided` 不操作微信界面。
+- 不修改微信配置、不注入进程、不读取登录凭据；`guided` 不操作微信界面，`walk` 只发送方向键。
+- 首次 `sweep/walk --apply` 会从一张已归档图片反推出账号级 `image_xor_key` 并写入本机 `config.json`，之后每个文件只需一次解密。
 - 多账号时必须用 `--account <wxid>` 指定；`plan --json` 适合脚本消费。
 - 客户端 UI 驱动（Phase 1）默认未接线：只有 `plan` 跑完仍缺较多图片、且你接受“打开会话会把消息置为已读”时再评估。
 
