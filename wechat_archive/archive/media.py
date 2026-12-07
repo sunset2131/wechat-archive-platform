@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ..collector.image_index import indexed_image_paths
 from ..collector.media import DecodeResult, decode_image, store_asset
 from .temp_media import TempImageCandidate, is_stable_candidate
 from ..config import get_settings
@@ -46,6 +47,25 @@ def _account_config_path(account: Account) -> Path | None:
         return account_config
     legacy_config = settings.wechat_cli_home / "config.json"
     return legacy_config if legacy_config.is_file() else None
+
+
+def _account_keys_path(account: Account) -> Path:
+    home = get_settings().wechat_cli_home
+    keys = home / "accounts" / account.wxid / "keys.json"
+    return keys if keys.is_file() else home / "all_keys.json"
+
+
+def _attachment_is_local(path: Path, root: Path) -> bool:
+    try:
+        for current in (path, *path.parents):
+            if current == root:
+                return path.is_file()
+            stat = current.lstat()
+            if current.is_symlink() or getattr(stat, "st_file_attributes", 0) & 0x400:
+                return False
+    except OSError:
+        pass
+    return False
 
 
 def _upsert_reference(
@@ -132,40 +152,66 @@ def process_message_image(
         )
         return {"not_downloaded": 1}
 
-    source = next((candidate for candidate in (original, high_res) if candidate.is_file()), original)
     settings = get_settings()
-    result = decode_image(
-        source,
-        max_bytes=settings.max_image_bytes,
-        account_config=_account_config_path(account),
-        wechat_root=wechat_root,
-        thumbnail=thumb,
-    )
-    if result.status == "available":
-        _save_decoded(db, message, "original", result)
-        return {"available": 1}
+    account_config = _account_config_path(account)
+    digest = original.stem
+    attach = wechat_root / "msg" / "attach"
+    db_root = Path(account.db_dir)
+    if db_root == wechat_root:
+        db_root = wechat_root / "db_storage"
+    indexed = indexed_image_paths(db_root, _account_keys_path(account), original.parents[2].name, digest)
+    candidates = {original: thumb, high_res: thumb}
+    thumbnails = [thumb]
+    # An indexed filename may use a different basename and month from the message.
+    for relative in indexed:
+        path = attach / relative
+        sibling = path.with_name(f"{path.stem.removesuffix('_h').removesuffix('_t')}_t{path.suffix}")
+        thumbnails.append(sibling)
+        if path != sibling:
+            candidates[path] = sibling
 
-    thumbnail_result: DecodeResult | None = None
-    if thumb.is_file():
-        thumbnail_result = decode_image(
-            thumb,
+    result = DecodeResult(
+        "not_downloaded",
+        error_summary="归档器尚未在本机找到对应图片文件",
+        recovery_hint="后台 Worker 会继续检查账号临时图片目录",
+    )
+    for source, thumbnail in candidates.items():
+        if not _attachment_is_local(source, wechat_root):
+            continue
+        decoded = decode_image(
+            source,
             max_bytes=settings.max_image_bytes,
-            account_config=_account_config_path(account),
+            account_config=account_config,
+            wechat_root=wechat_root,
+            thumbnail=thumbnail if _attachment_is_local(thumbnail, wechat_root) else None,
+            expected_md5=digest,
+        )
+        if decoded.status == "available":
+            _save_decoded(db, message, "original", decoded)
+            return {"available": 1}
+        if result.status in ("not_downloaded", "decode_failed", "unsupported_format"):
+            result = decoded
+
+    for thumbnail in dict.fromkeys(thumbnails):
+        if not _attachment_is_local(thumbnail, wechat_root):
+            continue
+        decoded = decode_image(
+            thumbnail,
+            max_bytes=settings.max_image_bytes,
+            account_config=account_config,
             wechat_root=wechat_root,
         )
-        if thumbnail_result.status == "available":
-            _save_decoded(db, message, "thumbnail", thumbnail_result)
-
-    if thumbnail_result and thumbnail_result.status == "available":
-        _upsert_reference(
-            db,
-            message.id,
-            "original",
-            "thumbnail_only",
-            error_summary=result.error_summary,
-            recovery_hint=result.recovery_hint or "在微信中打开原图后重试",
-        )
-        return {"thumbnail_only": 1}
+        if decoded.status == "available":
+            _save_decoded(db, message, "thumbnail", decoded)
+            _upsert_reference(
+                db,
+                message.id,
+                "original",
+                "thumbnail_only",
+                error_summary=result.error_summary,
+                recovery_hint=result.recovery_hint or "在微信中打开原图后重试",
+            )
+            return {"thumbnail_only": 1}
 
     _upsert_reference(
         db,

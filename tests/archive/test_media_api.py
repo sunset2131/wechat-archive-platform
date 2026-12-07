@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import uuid
 import hashlib
+import sqlite3
+import struct
+import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-import struct
 
 from sqlalchemy import select
 
@@ -181,13 +183,27 @@ def test_backfill_worker_processes_archived_image_from_checkpoint(db, monkeypatc
     media_dir = tmp_path / "archive-media"
     monkeypatch.setattr(get_settings(), "media_dir", media_dir)
     account, conversation, _ = _seed_image(db)
-    md5 = "abcdef0123456789abcdef0123456789"
     jpeg = b"\xff\xd8\xffbackfill-image"
+    md5 = hashlib.md5(jpeg).hexdigest()
     account.db_dir = str(tmp_path / "wxid" / "db_storage")
     talker_hash = hashlib.md5(conversation.username.encode("utf-8")).hexdigest()
-    image_dir = Path(account.db_dir).parent / "msg" / "attach" / talker_hash / "2026-12" / "Img"
+    image_dir = Path(account.db_dir).parent / "msg" / "attach" / talker_hash / "2026-11" / "Img"
     image_dir.mkdir(parents=True)
-    (image_dir / f"{md5}.dat").write_bytes(jpeg)
+    (image_dir / "indexed_h.dat").write_bytes(jpeg)
+    index_path = Path(account.db_dir) / "hardlink" / "hardlink.db"
+    index_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(index_path)) as image_index, image_index:
+        image_index.executescript(
+            """CREATE TABLE dir2id(username TEXT PRIMARY KEY);
+               CREATE TABLE image_hardlink_info_v4(md5 TEXT, file_name TEXT, dir1 INT, dir2 INT);"""
+        )
+        image_index.executemany(
+            "INSERT INTO dir2id(rowid, username) VALUES (?, ?)",
+            [(1, talker_hash), (2, "2026-11")],
+        )
+        image_index.execute(
+            "INSERT INTO image_hardlink_info_v4 VALUES (?, 'indexed_h.dat', 1, 2)", (md5,)
+        )
     db.add(account)
     db.flush()
     message = db.scalar(

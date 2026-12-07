@@ -231,8 +231,8 @@ Pop-Location
 1. **第一层：标准附件目录查找（实时采集 & 历史回填）**
    - 采集到图片消息（`base_type = 3`）时，根据消息 `content_json.md5`、会话 `username` 的 MD5（`talker_hash`）和消息月份 `YYYY-MM`，定位本机微信账号目录：
      `<微信账号根目录>\msg\attach\<md5(conversation_username)>\YYYY-MM\Img\`
-   - 依次查找 `<md5>.dat`、`<md5>_h.dat`（原图/高清）和 `<md5>_t.dat`（缩略图）。
-   - 若原图存在且解码成功，归档为 `variant = 'original'`、`status = 'available'`；若原图不可用但缩略图可解码，会保存缩略图（`variant = 'thumbnail'`、`status = 'available'`）并将原图状态记为 `thumbnail_only`；若均未找到，则记为 `not_downloaded`。
+   - 查找 `<md5>.dat`、`<md5>_h.dat`（原图/高清）和 `<md5>_t.dat`（缩略图），同时通过账号的 `db_storage/hardlink/hardlink.db` 只读快照按消息 MD5 与会话目录查找微信登记的真实文件名和月份。加密索引使用 `wechat-cli init` 保存的数据库密钥。
+   - 原图解码后校验消息 MD5（WXGF 在转码前校验），一致时归档为 `variant = 'original'`、`status = 'available'`。若原图不可用但缩略图可解码，保存缩略图并将原图状态记为 `thumbnail_only`。若均未找到，则记为 `not_downloaded`。
 2. **第二层：本机 `temp` 目录回查（后台 Worker 持续扫描）**
    - 只要存在属于通道白名单且原图尚未 `available` 的图片消息，后台 Worker 会在轮询周期（最小间隔 5 秒）中对 `<微信账号根目录>\temp\`（含 `RWTemp`、`InputTemp` 等子目录，跳过符号链接与 Windows 重解析点）执行有界增量扫描（每轮最多检查 256 个文件、最多读取 64 MiB，带路径游标与文件签名缓存）。
    - 仅当候选文件为明文图片或 `.dat`、读取前后文件状态稳定、成功解码且**解码后内容的 MD5 与消息 `content_json.md5` 精确一致**时，才归档为 `original / available`。
@@ -249,7 +249,7 @@ Pop-Location
 - **明文图片**：JPEG、PNG、GIF、WebP、BMP。
 - **微信旧版 XOR `.dat`**：自动探测单字节 XOR 密钥还原图片。
 - **微信 4.x `V1` 固定加密（头部 `\x07\x08V1\x08\x07`）**：使用固定 AES 密钥与尾部 XOR 自动解密。
-- **微信 4.x `V2` 动态加密（头部 `\x07\x08V2\x08\x07`）**：采用 AES-ECB + 尾部 XOR，**需要图片密钥（image key）**。
+- **微信 4.x `V2` 动态加密（头部 `\x07\x08V2\x08\x07`）**：采用 AES-ECB、可选明文中段和尾部 XOR，**需要图片密钥（image key）**。原图有消息 MD5 时，可据此校验和恢复单字节 XOR 值。
 - **WXGF（HEVC 容器）**：若解密后内容以 `wxgf` 开头，会提取 HEVC 数据并调用 `PATH` 中的 `ffmpeg` 转换为 JPEG（超时 20 秒）。
 
 #### 可选图片密钥配置与 `wxkey`
@@ -281,14 +281,14 @@ Pop-Location
 | `needs_ffmpeg` | 缺少 ffmpeg | 已解密出 WXGF 原图，但本机未找到 `ffmpeg`；安装 `ffmpeg` 加入 `PATH` 后重试 | 是 |
 | `decode_failed` | 图片解码失败 | 文件不可安全读取、加密块校验失败或转换超时，可稍后通过历史回填重试 | 是 |
 | `too_large` | 图片超过大小上限 | 文件体积超过 `ARCHIVE_MAX_IMAGE_BYTES` 或像素超限，已跳过落盘 | 否（需调大上限） |
-| `unsupported_format` | 不支持的格式 | 解密后非 JPEG/PNG/GIF/WebP/BMP，出于安全策略不对外提供 | 否 |
+| `unsupported_format` | 不支持的格式 | 文件使用当前解码器无法识别的图像格式 | 是 |
 
 ### 按通道历史图片回填（暂停 / 继续 / 重试）
 
 用于为某个通道中**已经入库的历史图片消息**补查本机文件、或在补齐 `wxkey` / `ffmpeg` 后批量重跑：
 
 1. 进入目标通道的 **「通道详情」**，点击顶部工具栏 **「图片回填」** 展开回填控制条。
-2. 点击 **「开始回填」**（或已完成后的「重新回填」）处理尚未生成原图记录的历史图片；如需重新扫描 `thumbnail_only`、`not_downloaded`、`needs_image_key`、`needs_ffmpeg`、`decode_failed` 项，点击 **「重试未就绪项」**。
+2. 点击 **「开始回填」**（或已完成后的「重新回填」）处理尚未生成原图记录的历史图片；如需重新扫描 `thumbnail_only`、`not_downloaded`、`needs_image_key`、`needs_ffmpeg`、`decode_failed`、`unsupported_format` 项，点击 **「重试未就绪项」**。
 3. 运行过程中可随时点击 **「暂停」**，进度与 `checkpoint_message_id` 检查点会持久化到 PostgreSQL；后续点击 **「继续回填」**（或服务重启租约到期后）即可从检查点续跑。
 4. 约束与保护：
    - **全局串行**：同一时刻全实例最多运行一个 `pending` / `running` 回填任务；存在其他活跃回填任务时返回 `409 Conflict`。

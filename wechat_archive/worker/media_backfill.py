@@ -69,6 +69,7 @@ def _unfinished_media_exists(retry_failed: bool):
                     "needs_image_key",
                     "needs_ffmpeg",
                     "decode_failed",
+                    "unsupported_format",
                 )
             ),
         )

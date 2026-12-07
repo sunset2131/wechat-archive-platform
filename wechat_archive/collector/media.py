@@ -31,6 +31,8 @@ SUPPORTED_MIME = {
 }
 _image_key_lock = threading.Lock()
 _image_key_cache: dict[str, tuple[list[bytes], int | None, float]] = {}
+_verified_xor_cache: dict[tuple[Path, bytes], int] = {}
+_xor_tables = tuple(bytes(value ^ key for value in range(256)) for key in range(256))
 
 
 @dataclass(frozen=True)
@@ -104,7 +106,7 @@ def _image_key_config(account_config: Path | None) -> dict[str, Any]:
     env_key = os.environ.get("WECHAT_CLI_IMAGE_KEY", "").strip()
     if env_key:
         values.append(env_key)
-    candidates = [account_config, Path.home() / ".config" / "wxcli" / "config.json"]
+    candidates = [Path.home() / ".config" / "wxcli" / "config.json", account_config]
     for config_path in candidates:
         if not config_path or not config_path.is_file():
             continue
@@ -227,7 +229,13 @@ def _decrypt_aes_ecb(data: bytes, key: bytes) -> bytes:
 
 
 def _decode_v4(
-    data: bytes, keys: list[bytes], thumbnail: bytes | None, configured_xor_key: int | None
+    data: bytes,
+    keys: list[bytes],
+    thumbnail: bytes | None,
+    configured_xor_key: int | None,
+    *,
+    expected_md5: str | None = None,
+    wechat_root: Path | None = None,
 ) -> bytes:
     if len(data) < 15:
         raise MediaDecodeError("微信 4.x 图片头不完整")
@@ -242,17 +250,38 @@ def _decode_v4(
     raw_length = len(remaining) - xor_size
     xor_tail = remaining[raw_length:]
     xor_key = configured_xor_key if configured_xor_key is not None else _xor_key(data, thumbnail)
-    xor = bytes(byte ^ xor_key for byte in xor_tail)
     candidates = [V4_FIXED_KEY] if data[:6] == V4_HEADER_FIXED else keys
     if not candidates:
         raise LookupError("needs_image_key")
-    errors: list[Exception] = []
+    error = "图片 AES 填充无效"
     for key in candidates:
         try:
-            return _decrypt_aes_ecb(encrypted, key) + remaining[:raw_length] + xor
+            aes_data = _decrypt_aes_ecb(encrypted, key)
         except MediaDecodeError as exc:
-            errors.append(exc)
-    raise MediaDecodeError(str(errors[-1]) if errors else "图片解密失败")
+            error = str(exc)
+            continue
+        if len(aes_data) != aes_size:
+            continue
+        prefix = aes_data + remaining[:raw_length]
+        scope = (wechat_root, key) if wechat_root is not None else None
+        cached = _verified_xor_cache.get(scope) if scope is not None else None
+        if expected_md5 is None:
+            preferred = cached if configured_xor_key is None and cached is not None else xor_key
+            return prefix + xor_tail.translate(_xor_tables[preferred])
+        error = "图片内容与消息 MD5 不一致"
+        if len(prefix) >= 12 and image_mime(prefix) is None and not prefix.startswith(b"wxgf"):
+            continue
+        guesses = dict.fromkeys(guess for guess in (cached, xor_key, *range(256)) if guess is not None)
+        prefix_hash = hashlib.md5(prefix)
+        for guess in guesses if xor_tail else (xor_key,):
+            tail = xor_tail.translate(_xor_tables[guess])
+            digest = prefix_hash.copy()
+            digest.update(tail)
+            if digest.hexdigest() == expected_md5:
+                if scope is not None and xor_tail:
+                    _verified_xor_cache[scope] = guess
+                return prefix + tail
+    raise MediaDecodeError(error)
 
 
 def _wxgf_hevc(data: bytes) -> bytes:
@@ -308,6 +337,7 @@ def decode_image(
     account_config: Path | None = None,
     wechat_root: Path | None = None,
     thumbnail: Path | None = None,
+    expected_md5: str | None = None,
 ) -> DecodeResult:
     try:
         stat = source.stat(follow_symlinks=False)
@@ -323,6 +353,8 @@ def decode_image(
             candidate_thumbnail = thumbnail.read_bytes()
         mime = image_mime(data)
         if mime:
+            if expected_md5 is not None and hashlib.md5(data).hexdigest() != expected_md5:
+                raise MediaDecodeError("图片内容与消息 MD5 不一致")
             width, height = image_dimensions(data, mime)
             if _dimensions_exceed_limit(width, height):
                 return DecodeResult("too_large", error_summary="图片像素尺寸超过安全解码上限")
@@ -333,15 +365,20 @@ def decode_image(
             configured_xor_key = key_config["xor_key"]
             if not isinstance(configured_xor_key, int) or not 0 <= configured_xor_key <= 255:
                 configured_xor_key = None
-            if not keys and wechat_root:
-                keys, configured_xor_key = _refresh_image_key(wechat_root)
+            if data[:6] == V4_HEADER_DYNAMIC and not keys and wechat_root:
+                keys, refreshed_xor_key = _refresh_image_key(wechat_root)
+                if configured_xor_key is None:
+                    configured_xor_key = refreshed_xor_key
             try:
-                decoded = _decode_v4(data, keys, candidate_thumbnail, configured_xor_key)
+                decoded = _decode_v4(
+                    data, keys, candidate_thumbnail, configured_xor_key,
+                    expected_md5=expected_md5, wechat_root=wechat_root,
+                )
             except LookupError:
                 return DecodeResult(
                     "needs_image_key",
                     error_summary="微信 4.x 图片缺少可用密钥",
-                    recovery_hint="在服务器安装并配置 wxkey image-key 后重试",
+                    recovery_hint="配置本机图片密钥或 wxkey 后重试",
                 )
             if decoded[:4] == b"wxgf":
                 try:
@@ -362,6 +399,8 @@ def decode_image(
         decoded = _decode_xor(data)
         if decoded is None:
             return DecodeResult("unsupported_format", error_summary="无法识别微信图片格式")
+        if expected_md5 is not None and hashlib.md5(decoded).hexdigest() != expected_md5:
+            raise MediaDecodeError("图片内容与消息 MD5 不一致")
         mime = image_mime(decoded)
         width, height = image_dimensions(decoded, mime or "")
         if _dimensions_exceed_limit(width, height):

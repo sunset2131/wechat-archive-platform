@@ -8,6 +8,7 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 
+from wechat_archive.collector import media
 from wechat_archive.archive.media import _paths_for_message, resolve_asset_path
 from wechat_archive.collector.media import (
     V4_FIXED_KEY,
@@ -74,6 +75,32 @@ def test_unknown_wechat_v4_key_is_reported_without_raw_dat(tmp_path: Path):
     assert result.status == "needs_image_key"
     assert result.data is None
     assert "密钥" in (result.error_summary or "")
+
+
+def test_decode_wechat_v4_checks_wxgf_md5_before_converting(tmp_path: Path, monkeypatch):
+    key = b"synthetic-key-16"
+    prefix = b"wxgf" + b"\0" * 12
+    middle = b"plaintext"
+    tail = b"xor payload without a JPEG footer"
+    content = prefix + middle + tail
+    encrypted = AES.new(key, AES.MODE_ECB).encrypt(prefix + b"\x10" * 16)
+    header = V4_HEADER_DYNAMIC + struct.pack("<II", len(prefix), len(tail)) + b"\0"
+    source = tmp_path / "image.dat"
+    source.write_bytes(header + encrypted + middle + bytes(value ^ 0x42 for value in tail))
+    monkeypatch.setenv("WECHAT_CLI_IMAGE_KEY", key.decode("ascii"))
+    converted = b"\xff\xd8\xffconverted"
+
+    def convert(data, max_bytes):
+        assert data == content
+        return converted
+
+    monkeypatch.setattr(media, "_convert_wxgf", convert)
+    result = decode_image(source, max_bytes=1024, expected_md5=hashlib.md5(content).hexdigest())
+    assert result.status == "available"
+    assert result.data == converted
+
+    result = decode_image(source, max_bytes=1024, expected_md5="0" * 32)
+    assert result.status == "decode_failed"
 
 
 def test_media_storage_is_content_addressed_and_resolves_below_root(tmp_path: Path, monkeypatch):
