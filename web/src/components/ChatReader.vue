@@ -15,18 +15,11 @@ import {
   Check,
   Copy,
   Download,
-  FileText,
-  Film,
   Filter,
-  Image as ImageIcon,
   Info,
-  Link2,
   Loader2,
   MessageSquare,
-  Mic,
-  Quote,
   RefreshCw,
-  Smile,
   X,
 } from "lucide-vue-next";
 import { api } from "../api";
@@ -40,9 +33,9 @@ import {
   mergeMessages,
   selectAnchorMessage,
   senderAvatarClass,
-  type MessageVisualKind,
 } from "../chat";
 import {
+  accumulateScopedSenderSuggestions,
   buildMessagesQueryParams,
   cloneFilterDraft,
   countActiveMessageFilters,
@@ -68,6 +61,7 @@ import {
   type ResolvedImageMedia,
 } from "../media";
 import ChatMediaCard from "./ChatMediaCard.vue";
+import ChatMessageBody from "./ChatMessageBody.vue";
 import ImageLightbox from "./ImageLightbox.vue";
 import MessageFilterForm from "./MessageFilterForm.vue";
 
@@ -134,20 +128,8 @@ const hasDraftOrAppliedFilters = computed(
   () => hasActiveFilters.value || hasDraftFilterValues(filterDraft.value),
 );
 
-const senderSuggestions = computed<SenderSuggestion[]>(() => {
-  const byUsername = new Map<string, string>();
-  for (const msg of messages.value) {
-    const username = (msg.sender_username || "").trim();
-    if (!username) continue;
-    const displayName = (msg.sender_display_name || "").trim();
-    if (!byUsername.has(username) || (displayName && !byUsername.get(username))) {
-      byUsername.set(username, displayName);
-    }
-  }
-  return Array.from(byUsername.entries())
-    .map(([username, displayName]) => ({ username, displayName }))
-    .sort((a, b) => (a.displayName || a.username).localeCompare(b.displayName || b.username, "zh-CN"));
-});
+const senderSuggestions = shallowRef<SenderSuggestion[]>([]);
+let senderSuggestionsScopeKey = "";
 
 const visibleMessages = computed(() => messages.value);
 const listRows = computed(() =>
@@ -295,6 +277,22 @@ const floatingDate = computed(() => {
 function conversationKey(channelId = props.channelId, conversationId = props.conversation?.id) {
   if (!conversationId) return "";
   return `${channelId}:${conversationId}`;
+}
+
+function resetSenderSuggestionsForScope(nextScopeKey: string) {
+  senderSuggestionsScopeKey = nextScopeKey;
+  senderSuggestions.value = [];
+}
+
+function recordLoadedSenders(requestKey: string, pageMessages: readonly Message[]) {
+  const currentKey = conversationKey();
+  if (!currentKey || currentKey !== senderSuggestionsScopeKey) return;
+  senderSuggestions.value = accumulateScopedSenderSuggestions({
+    currentScopeKey: senderSuggestionsScopeKey,
+    requestScopeKey: requestKey,
+    existing: senderSuggestions.value,
+    incomingMessages: pageMessages,
+  });
 }
 
 function applyPage(page: MessagePage) {
@@ -514,6 +512,7 @@ async function fetchInitialPage() {
       return;
     }
     messages.value = mergeMessages([], page.messages);
+    recordLoadedSenders(key, page.messages);
     applyPage(page);
     initialLoading.value = false;
     await scrollToLatest(token);
@@ -540,6 +539,7 @@ async function load() {
 
 function resetFiltersAndLoad() {
   closeAllTransientOverlays({ restoreFocus: false });
+  resetSenderSuggestionsForScope(conversationKey());
   filterDraft.value = createEmptyFilterDraft();
   appliedDraft.value = createEmptyFilterDraft();
   appliedFilters.value = {};
@@ -555,6 +555,7 @@ function applyArchiveFilters() {
     filterValidationError.value = normalized.error;
     return;
   }
+  closeAllTransientOverlays({ restoreFocus: false });
   filterValidationError.value = "";
   appliedFilters.value = normalized.filters;
   appliedDraft.value = cloneFilterDraft(filterDraft.value);
@@ -651,6 +652,7 @@ async function loadOlder() {
     const prevCount = messages.value.length;
     const merged = mergeMessages(messages.value, page.messages);
     messages.value = merged;
+    recordLoadedSenders(key, page.messages);
     applyPage(page);
 
     if (anchor && merged.length > prevCount) {
@@ -727,19 +729,8 @@ function toggleMeta(id: number) {
   expandedMetaId.value = expandedMetaId.value === id ? null : id;
 }
 
-function kindIcon(kind: MessageVisualKind) {
-  if (kind === "image") return ImageIcon;
-  if (kind === "voice") return Mic;
-  if (kind === "video") return Film;
-  if (kind === "file") return FileText;
-  if (kind === "link") return Link2;
-  if (kind === "quote") return Quote;
-  if (kind === "sticker") return Smile;
-  return null;
-}
-
 watch(
-  () => [props.channelId, props.conversation?.id] as const,
+  [() => props.channelId, () => props.conversation?.id] as const,
   resetFiltersAndLoad,
   { immediate: true },
 );
@@ -1153,12 +1144,12 @@ defineExpose({
                   </div>
 
                   <div
-                    class="flex items-center gap-1.5"
+                    class="flex min-w-0 max-w-full items-center gap-1.5"
                     :class="item.row.message.is_self ? 'flex-row-reverse' : ''"
                   >
                     <!-- M3 Tonal Bubble Surface -->
                     <div
-                      class="relative text-[14px] leading-[1.6] transition-shadow"
+                      class="relative min-w-0 max-w-full text-[14px] leading-[1.6] transition-shadow"
                       :class="[
                         hasImagePresentation(item.row.message) ? 'p-2' : 'px-4 py-2.5',
                         item.row.message.is_self
@@ -1181,25 +1172,10 @@ defineExpose({
                         />
                       </template>
                       <template v-else>
-                        <div
-                          v-if="classifyMessage(item.row.message).tag"
-                          class="mb-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          :class="
-                            item.row.message.is_self
-                              ? 'bg-on-primary-container/10 text-on-primary-container'
-                              : 'bg-surface-container text-on-surface-variant'
-                          "
-                        >
-                          <component
-                            :is="kindIcon(classifyMessage(item.row.message).kind)"
-                            v-if="kindIcon(classifyMessage(item.row.message).kind)"
-                            class="h-3 w-3"
-                          />
-                          <span>{{ classifyMessage(item.row.message).tag }}</span>
-                        </div>
-                        <div class="whitespace-pre-wrap break-words">
-                          {{ classifyMessage(item.row.message).body || item.row.message.content_text }}
-                        </div>
+                        <ChatMessageBody
+                          :classified="classifyMessage(item.row.message)"
+                          :is-self="item.row.message.is_self"
+                        />
                       </template>
                     </div>
 

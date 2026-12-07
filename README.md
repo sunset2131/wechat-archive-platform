@@ -333,9 +333,30 @@ Pop-Location
 端点一览（全部要求 `X-Channel-Token` 请求头，且通道已开启 `share_main_port`）：
 
 - `GET /api/channel/v1/health`：返回 `{"status": "ok", "channel_id": 1, "name": "..."}`
-- `GET /api/channel/v1/sources`：直接返回白名单会话数组 `[{"conversation_id": 1, "last_known_name": "..."}]`
-- `GET /api/channel/v1/messages?conversation_id=<id>&limit=50[&before_id=<id>&before_time=<iso8601>]`：`limit` 范围 `1..200`，使用 `(create_time, id)` 复合游标向前翻页，返回 `messages`、`has_more`、`next_before_id`、`next_before_time`
+- `GET /api/channel/v1/sources`：直接返回白名单会话数组 `[{"conversation_id": 42, "last_known_name": "工单联调群", "username": "12345678901@chatroom"}]`。`username` 是微信原始会话标识。
+- `GET /api/channel/v1/messages?conversation_id=<id>&limit=50[&before_id=<id>&before_time=<iso8601>]`：`limit` 范围 `1..200`，使用 `(create_time, id)` 复合游标向前翻页，返回 `messages`、`has_more`、`next_before_id`、`next_before_time`。每条消息带 `source_db`（相对库路径）、`local_id`（源库整数 ID）和 `server_id`（字符串或 `null`）。
 - `GET /api/channel/v1/media/{media_id}`：鉴权下载白名单内消息的已归档图片（使用上一接口返回的 `media[].url`）
+
+#### 工单服务沿用旧 CLI 去重键
+
+用 `/sources` 返回的会话 `username` 拼接旧键。`sender_username` 是发言人账号。先根据 `conversation_id` 调用 `/messages`，下例只展示与去重有关的消息字段。
+
+```json
+{
+  "messages": [
+    {"id": 501, "server_id": "7345678901234567890", "source_db": "message/message_0.db", "local_id": 681},
+    {"id": 502, "server_id": null, "source_db": "message/message_0.db", "local_id": 682}
+  ],
+  "has_more": false,
+  "next_before_id": null,
+  "next_before_time": null
+}
+```
+
+- 有效的正数 `server_id` 使用 `wechat:12345678901@chatroom:server:7345678901234567890`。直接使用 ID 字符串，避免大整数精度损失。
+- `server_id` 为 `null` 或 `"0"` 时使用 `wechat:12345678901@chatroom:local:message/message_0.db:682`。
+
+切换前，在同一微信账号的共同标准消息分片上，用同一批消息核对 API 键和旧 CLI 键。`source_db` 与 `local_id` 来自归档消息保存的主来源。消息后续补上 `server_id`、跨分片合并或分片重建时，应单独对照旧 SQLite 的记录。
 
 #### PowerShell 示例（健康检查、会话、复合游标分页、授权媒体下载）
 

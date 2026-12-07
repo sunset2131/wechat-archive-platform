@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..db.models import Channel, ChannelSource, MediaAsset, Message, MessageMedia
+from ..db.models import Channel, ChannelSource, Conversation, MediaAsset, Message, MessageMedia
 from ..db.session import get_db
 from ..security import hash_token
 from ..archive.media import message_media_payloads, resolve_asset_path
@@ -25,6 +25,7 @@ def _channel_message_payloads(db: Session, channel: Channel, rows: list[Message]
     result = []
     for row in rows:
         payload = MessageOut.model_validate(row).model_dump()
+        payload.update(source_db=row.source_db, local_id=row.local_id)
         entries = media.get(row.id, [])
         for item in entries:
             item["url"] = f"/api/channel/v1/media/{item['id']}" if item.get("asset_id") else None
@@ -80,9 +81,14 @@ def sources(
     db: Session = Depends(get_db),
 ):
     token_hash = hash_token(request.headers.get("x-channel-token", ""))
-    rows = db.scalars(
-        select(ChannelSource)
+    rows = db.execute(
+        select(ChannelSource.conversation_id, ChannelSource.last_known_name, Conversation.username)
         .join(Channel, Channel.id == ChannelSource.channel_id)
+        .join(
+            Conversation,
+            (Conversation.id == ChannelSource.conversation_id)
+            & (Conversation.account_id == ChannelSource.account_id),
+        )
         .where(
             Channel.id == channel.id,
             Channel.api_token_hash == token_hash,
@@ -94,6 +100,7 @@ def sources(
         {
             "conversation_id": row.conversation_id,
             "last_known_name": row.last_known_name,
+            "username": row.username,
         }
         for row in rows
     ]

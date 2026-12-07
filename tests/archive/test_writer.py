@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from dataclasses import replace
 from datetime import timezone
 
 from sqlalchemy import event, func, select
@@ -112,6 +113,29 @@ def test_batch_writes_and_replays_with_bounded_database_calls(db):
         assert len(executed) <= 2
     finally:
         event.remove(conn, "before_cursor_execute", count_calls)
+
+
+def test_replayed_quote_refreshes_presentation_with_same_source_hash(db):
+    account_id, conversation_id = _account_conversation(db)
+    original = replace(_raw(), msg_type="链接/文件", content_text="reply\n  ↳ 回复: raw payload")
+    first, = upsert_messages(db, account_id, conversation_id, [original])
+    corrected = replace(
+        original,
+        msg_type="引用回复",
+        content_text="reply\n  ↳ 回复: [图片]",
+        content_json={"appmsg_type": 57, "title": "reply", "quote": {"content": "[图片]"}},
+    )
+    result, = upsert_messages(db, account_id, conversation_id, [corrected])
+    db.flush()
+    record = db.get(Message, first.message_id)
+    assert result.status == "updated"
+    assert result.message_id == record.id
+    assert record.content_hash == original.content_hash
+    assert record.msg_type == "引用回复"
+    assert record.content_text == corrected.content_text
+    assert record.content_json == corrected.content_json
+    replayed, = upsert_messages(db, account_id, conversation_id, [corrected])
+    assert replayed.status == "existing"
 
 
 def test_zero_server_id_dedupes_by_source_generation(db):

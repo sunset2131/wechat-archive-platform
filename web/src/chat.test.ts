@@ -4,7 +4,9 @@ import {
   canRequestOlder,
   classifyMessage,
   computeRestoredScrollTop,
+  describeQuotePreview,
   filterLoadedMessages,
+  isSystemMessage,
   mergeMessages,
   selectAnchorMessage,
   senderAvatarClass,
@@ -201,5 +203,367 @@ describe("prepend scroll anchor", () => {
     expect(anchor).toEqual({ messageId: 52, offsetFromViewportTop: -14 });
     // After prepending 3000px of older messages, message 52 shifts to 3186px -> restored scrollTop = 3200px
     expect(computeRestoredScrollTop(3186, anchor!.offsetFromViewportTop)).toBe(3200);
+  });
+});
+
+describe("quote reply classification and previews", () => {
+  const opaqueToken =
+    "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5Ky8=";
+
+  it("prefers the structured appmsg type over the broad 链接/文件 label", () => {
+    const classified = classifyMessage(
+      message(20, "2026-12-06T10:00:00Z", `归档说明\n  ↳ 回复 张三: ${opaqueToken}`, {
+        msg_type: "链接/文件",
+        content_json: {
+          appmsg_type: 57,
+          title: "归档说明",
+          quote: { display_name: "张三", content: "正常引用正文" },
+        },
+      }),
+    );
+
+    expect(classified).toMatchObject({
+      kind: "quote",
+      tag: "引用回复",
+      body: "归档说明",
+      quote: {
+        displayName: "张三",
+        preview: "正常引用正文",
+        isPlaceholder: false,
+      },
+    });
+  });
+
+  it("uses a neutral placeholder for media or encoded quote payloads", () => {
+    const classified = classifyMessage(
+      message(21, "2026-12-06T10:00:00Z", "收到", {
+        msg_type: "链接/文件",
+        content_json: {
+          appmsg_type: 57,
+          title: "收到",
+          quote: { display_name: "李四", content: opaqueToken },
+        },
+      }),
+    );
+
+    expect(classified.quote).toEqual({
+      displayName: "李四",
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+    expect(JSON.stringify(classified)).not.toContain(opaqueToken);
+  });
+
+  it("falls back conservatively to the legacy ↳ reply marker", () => {
+    const classified = classifyMessage(
+      message(
+        22,
+        "2026-12-06T10:00:00Z",
+        "旧消息回复\n  ↳ 回复 王五: 这里是一段正常引用",
+        { msg_type: "链接/文件", content_json: {} },
+      ),
+    );
+
+    expect(classified).toMatchObject({
+      kind: "quote",
+      body: "旧消息回复",
+      quote: {
+        displayName: "王五",
+        preview: "这里是一段正常引用",
+        isPlaceholder: false,
+      },
+    });
+
+    expect(
+      classifyMessage(
+        message(
+          221,
+          "2026-12-06T10:00:00Z",
+          "旧消息回复\n  ↳ 回复 王五: 这里是一段正常引用",
+          { msg_type: "引用回复", content_json: {} },
+        ),
+      ),
+    ).toMatchObject({ kind: "quote", body: "旧消息回复" });
+  });
+
+  it("treats a legacy appmsg_type of 0 as a missing subtype, not a share", () => {
+    // Historical shape: the old parser stored appmsg_type=0 when the appmsg XML
+    // had no <type>, but the old CLI still rendered the local_type 57 ↳ line.
+    const classified = classifyMessage(
+      message(
+        223,
+        "2026-12-06T10:00:00Z",
+        "归档说明\n  ↳ 回复 张三: 历史引用正文",
+        {
+          msg_type: "链接/文件",
+          content_json: {
+            appmsg_type: 0,
+            title: "归档说明",
+            quote: { display_name: "张三", content: "历史引用正文" },
+          },
+        },
+      ),
+    );
+
+    expect(classified).toMatchObject({
+      kind: "quote",
+      tag: "引用回复",
+      body: "归档说明",
+      quote: {
+        displayName: "张三",
+        preview: "历史引用正文",
+        isPlaceholder: false,
+      },
+    });
+
+    // The legacy ↳ line alone still proves the quote on the same 链接/文件 row.
+    expect(
+      classifyMessage(
+        message(224, "2026-12-06T10:00:00Z", "归档说明\n  ↳ 回复 张三: 历史引用正文", {
+          msg_type: "链接/文件",
+          content_json: { appmsg_type: 0, title: "归档说明" },
+        }),
+      ),
+    ).toMatchObject({ kind: "quote", body: "归档说明" });
+
+    // Ordinary text keeps the plain-text rule even with the legacy 0 subtype.
+    const plain = "讨论\n  ↳ 回复 张三: 只是正文";
+    expect(
+      classifyMessage(
+        message(225, "2026-12-06T10:00:00Z", plain, {
+          msg_type: "文本",
+          content_json: { appmsg_type: 0 },
+        }),
+      ),
+    ).toEqual({ kind: "text", tag: null, body: plain });
+  });
+
+  it("does not treat a plain text message with a legacy marker as a quote", () => {
+    const text = "讨论\n  ↳ 回复 张三: 只是正文";
+    expect(
+      classifyMessage(message(222, "2026-12-06T10:00:00Z", text, { msg_type: "文本", content_json: {} })),
+    ).toEqual({ kind: "text", tag: null, body: text });
+  });
+
+  it("hides encoded legacy previews without hiding readable long text or URLs", () => {
+    const encodedLegacy = classifyMessage(
+      message(23, "2026-12-06T10:00:00Z", `旧消息回复\n  ↳ 回复 王五: ${opaqueToken}`, {
+        msg_type: "链接/文件",
+        content_json: {},
+      }),
+    );
+    expect(encodedLegacy.quote).toMatchObject({
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+
+    const readable = "这是一段很长的正常引用，包含空格、中文和标点，应该完整保留，不能被当作编码内容。";
+    const longText = classifyMessage(
+      message(24, "2026-12-06T10:00:00Z", `回复\n  ↳ 回复 王五: ${readable}`, {
+        msg_type: "链接/文件",
+        content_json: {},
+      }),
+    );
+    expect(longText.quote).toEqual({
+      displayName: "王五",
+      preview: readable,
+      isPlaceholder: false,
+    });
+
+    const url = `https://example.com/archive/${"a".repeat(80)}?from=quote`;
+    expect(describeQuotePreview(url)).toEqual({ preview: url, isPlaceholder: false });
+  });
+
+  it("does not hide normal prose with punctuation or short identifiers", () => {
+    expect(describeQuotePreview("条件 1 < 2 且 3 > 2，顺序没有问题")).toEqual({
+      preview: "条件 1 < 2 且 3 > 2，顺序没有问题",
+      isPlaceholder: false,
+    });
+    expect(describeQuotePreview("订单号 AB-1234567890")).toEqual({
+      preview: "订单号 AB-1234567890",
+      isPlaceholder: false,
+    });
+    expect(describeQuotePreview("[1, 2, 3]")).toEqual({
+      preview: "[1, 2, 3]",
+      isPlaceholder: false,
+    });
+    const longIdentifier = "SyntheticLongIdentifierWithNumbers1234567890ABCDEF";
+    expect(describeQuotePreview(longIdentifier)).toEqual({
+      preview: longIdentifier,
+      isPlaceholder: false,
+    });
+    expect(describeQuotePreview("")).toEqual({
+      preview: "引用内容不可用",
+      isPlaceholder: true,
+    });
+  });
+
+  it("keeps structural files and links out of the quote path", () => {
+    expect(
+      classifyMessage(
+        message(25, "2026-12-06T10:00:00Z", "[文件] report.pdf", {
+          msg_type: "链接/文件",
+          content_json: { appmsg_type: 6, title: "report.pdf", filename: "report.pdf" },
+        }),
+      ),
+    ).toMatchObject({ kind: "file", tag: "文件", body: "report.pdf" });
+    expect(
+      classifyMessage(
+        message(26, "2026-12-06T10:00:00Z", "[链接] 季度回顾", {
+          msg_type: "链接/文件",
+          content_json: { appmsg_type: 5, title: "季度回顾", url: "https://example.com/" },
+        }),
+      ),
+    ).toMatchObject({ kind: "link", tag: "分享链接", body: "季度回顾" });
+    expect(
+      classifyMessage(
+        message(27, "2026-12-06T10:00:00Z", "a".repeat(120), {
+          msg_type: "文本",
+          content_json: {},
+        }),
+      ),
+    ).toMatchObject({ kind: "text", tag: null, body: "a".repeat(120) });
+  });
+
+  it("keeps explicit file and link subtypes when quote data is also present", () => {
+    const quote = { display_name: "张三", content: "正常引用正文" };
+    const file = classifyMessage(
+      message(
+        251,
+        "2026-12-06T10:00:00Z",
+        "[文件] report.pdf\n  ↳ 回复 张三: 正常引用正文",
+        {
+          msg_type: "链接/文件",
+          content_json: { appmsg_type: 6, title: "report.pdf", quote },
+        },
+      ),
+    );
+    expect(file).toMatchObject({ kind: "file", tag: "文件" });
+    expect(file.quote).toBeUndefined();
+
+    const link = classifyMessage(
+      message(
+        252,
+        "2026-12-06T10:00:00Z",
+        "[链接] 季度回顾\n  ↳ 回复 张三: 正常引用正文",
+        {
+          msg_type: "链接/文件",
+          content_json: { appmsg_type: 5, title: "季度回顾", quote },
+        },
+      ),
+    );
+    expect(link).toMatchObject({ kind: "link", tag: "分享链接" });
+    expect(link.quote).toBeUndefined();
+  });
+
+  it("recognizes legacy prefixed base64 JSON quote payloads only in the narrow shape", () => {
+    const encoded = btoa(JSON.stringify({ content: "x".repeat(120), sender: "wxid_example" }));
+    const truncated = `${encoded.slice(0, 120)}...`;
+
+    expect(describeQuotePreview(`wxid_example: ${encoded}`)).toEqual({
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+    expect(describeQuotePreview(`wxid_example: ${truncated}`)).toEqual({
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+
+    const readable = "wxid_example: 这是聊天";
+    expect(describeQuotePreview(readable)).toEqual({ preview: readable, isPlaceholder: false });
+    const url = `wxid_example: https://example.com/${"a".repeat(80)}`;
+    expect(describeQuotePreview(url)).toEqual({ preview: url, isPlaceholder: false });
+    const identifier = "wxid_example: SyntheticLongIdentifierWithNumbers1234567890ABCDEF";
+    expect(describeQuotePreview(identifier)).toEqual({
+      preview: identifier,
+      isPlaceholder: false,
+    });
+    const nonJsonToken = `wxid_example: ${opaqueToken}`;
+    expect(describeQuotePreview(nonJsonToken)).toEqual({
+      preview: nonJsonToken,
+      isPlaceholder: false,
+    });
+  });
+
+  it("hides prefixed encoded payloads in structured and legacy quote previews", () => {
+    const encoded = btoa(JSON.stringify({ content: "x".repeat(120) }));
+    const structured = classifyMessage(
+      message(253, "2026-12-06T10:00:00Z", "收到", {
+        msg_type: "链接/文件",
+        content_json: {
+          appmsg_type: 57,
+          title: "收到",
+          quote: { display_name: "李四", content: `wxid_example: ${encoded}` },
+        },
+      }),
+    );
+    expect(structured.quote).toMatchObject({
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+    expect(JSON.stringify(structured)).not.toContain(encoded);
+
+    const truncated = `${encoded.slice(0, 120)}...`;
+    const legacy = classifyMessage(
+      message(
+        254,
+        "2026-12-06T10:00:00Z",
+        `旧消息回复\n  ↳ 回复 王五: wxid_example: ${truncated}`,
+        { msg_type: "链接/文件", content_json: {} },
+      ),
+    );
+    expect(legacy.quote).toMatchObject({
+      preview: "媒体或编码内容未展开",
+      isPlaceholder: true,
+    });
+    expect(JSON.stringify(legacy)).not.toContain(truncated);
+  });
+
+  it("marks the backend placeholder as a placeholder without rewriting it", () => {
+    expect(describeQuotePreview("[引用内容不可预览]")).toEqual({
+      preview: "[引用内容不可预览]",
+      isPlaceholder: true,
+    });
+  });
+
+  it("lets a trusted structured 57 quote win over system-like body markers", () => {
+    const markers = ["[系统] 引用正文", "[撤回] 引用正文", "[图片] 引用正文"];
+    for (const [index, text] of markers.entries()) {
+      const msg = message(255 + index, "2026-12-06T10:00:00Z", text, {
+        msg_type: "文本",
+        content_json: {
+          appmsg_type: 57,
+          title: "引用标题",
+          quote: { display_name: "张三", content: "正常引用正文" },
+        },
+      });
+      expect(classifyMessage(msg)).toMatchObject({
+        kind: "quote",
+        tag: "引用回复",
+        body: "引用标题",
+      });
+      expect(isSystemMessage(msg)).toBe(false);
+    }
+  });
+
+  it("keeps true system and recalled messages unchanged", () => {
+    const system = message(258, "2026-12-06T10:00:00Z", "[系统] 会话已开启", {
+      msg_type: "系统",
+    });
+    expect(classifyMessage(system)).toMatchObject({ kind: "system", tag: "系统" });
+    expect(isSystemMessage(system)).toBe(true);
+
+    const markerSystem = message(259, "2026-12-06T10:00:00Z", "[系统] 记录", {
+      msg_type: "文本",
+      content_json: {},
+    });
+    expect(classifyMessage(markerSystem)).toMatchObject({ kind: "system", tag: "系统" });
+    expect(isSystemMessage(markerSystem)).toBe(true);
+
+    const recalled = message(260, "2026-12-06T10:00:00Z", "[撤回] Alice 撤回了一条消息", {
+      msg_type: "文本",
+    });
+    expect(classifyMessage(recalled)).toMatchObject({ kind: "recalled", tag: "撤回" });
+    expect(isSystemMessage(recalled)).toBe(true);
   });
 });

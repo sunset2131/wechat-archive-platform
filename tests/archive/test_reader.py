@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import sqlite3
 
+import pytest
 import zstandard as zstd
 
 from wechat_archive.collector.reader import (
@@ -126,6 +129,8 @@ def test_read_layout_and_parser(tmp_path):
     assert "secret" not in by_id[4].content_json["url"]
     assert by_id[5].content_json["filename"] == "report.pdf"
     assert "file_ext" not in by_id[5].content_json
+    assert by_id[6].msg_type == "引用回复"
+    assert by_id[6].content_text == "reply\n  ↳ 回复 Other: quoted"
     assert by_id[6].content_json["quote"]["content"] == "quoted"
     assert by_id[7].content_json["lat"] == "30.1"
     assert by_id[8].sender_display_name == "系统"
@@ -140,6 +145,45 @@ def test_read_layout_and_parser(tmp_path):
     assert "//x.com" not in by_id[11].content_text
     assert by_id[10].content_text == "[名片]"
     assert "aeskey" not in by_id[10].content_text
+
+
+_ENCODED_QUOTE = base64.urlsafe_b64encode(json.dumps({"opaque": "A" * 96}).encode()).decode().rstrip("=")
+
+
+@pytest.mark.parametrize(("local_type", "app_type_xml", "ref_xml", "expected_preview", "sender_prefix"), [
+    (49, "<type>57</type>", f"<content>wxid_example:\n{_ENCODED_QUOTE}</content>", "[引用内容不可预览]", ""),
+    ((57 << 32) + 49, "", "<type>3</type><content>&lt;msg&gt;&lt;img /&gt;&lt;/msg&gt;</content>", "[图片]", "wxid_example:\n"),
+    (49, "<type>57</type>", "<content><msg><unknown /></msg></content>", "[引用内容不可预览]", ""),
+    (49, "<type>57</type>", f"<type>1</type><content>{_ENCODED_QUOTE}</content>", _ENCODED_QUOTE, ""),
+    (49, "<type>57</type>", f"<content>eyJ{'a' * 80}</content>", f"eyJ{'a' * 80}", ""),
+])
+def test_quote_preview_distinguishes_media_and_encoded_objects_from_text(
+    tmp_path, local_type, app_type_xml, ref_xml, expected_preview, sender_prefix,
+):
+    reply = "回复正文" * 100
+    xml = (
+        f"<msg><appmsg><title>{reply}</title>{app_type_xml}"
+        f"<refermsg><displayname>Example</displayname>{ref_xml}</refermsg></appmsg></msg>"
+    )
+    path = tmp_path / "message_0.db"
+    conn, _ = _make_message_db(path, "quote-chat", [
+        (1, 100, local_type, 1700000000, 2, sender_prefix + xml, 0, "", 0, 0, 0),
+    ])
+    conn.close()
+    tables, errors = find_message_tables({"message/message_0.db": str(path)}, "quote-chat")
+    assert not errors
+    messages, errors = read_table_batch(
+        tables[0], after_local_id=0, limit=1, is_group=True, chat_username="quote-chat",
+        chat_display_name="Quote Chat", names={}, display_name_fn=lambda name, _: name,
+        self_username="self",
+    )
+    assert not errors
+    message, = messages
+    assert message.msg_type == "引用回复"
+    assert message.content_json["appmsg_type"] == 57
+    assert message.content_json["quote"]["content"] == expected_preview
+    assert message.content_text == f"{reply}\n  ↳ 回复 Example: {expected_preview}"
+    assert message.content_raw.endswith(xml)
 
 
 def test_find_message_tables_collects_errors(tmp_path):

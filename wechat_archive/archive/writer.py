@@ -178,8 +178,21 @@ def _new_message(account_id: int, conversation_id: int, raw: RawMessage) -> Mess
     )
 
 
+def _same_content(message: Message, raw: RawMessage) -> bool:
+    if message.content_hash != raw.content_hash:
+        return False
+    if raw.msg_type == "引用回复":
+        # The source hash is unchanged when only the quote presentation is re-parsed.
+        return (
+            message.msg_type == raw.msg_type
+            and message.content_text == raw.content_text
+            and message.content_json == raw.content_json
+        )
+    return True
+
+
 def _update_if_changed(message: Message, raw: RawMessage) -> bool:
-    if message.content_hash == raw.content_hash:
+    if _same_content(message, raw):
         return False
     _apply_content_fields(message, raw)
     return True
@@ -286,7 +299,7 @@ def upsert_messages(
     if len(aliases) == len(batch) and all(
         aliases[raw.local_id][1] is not None
         and aliases[raw.local_id][0].conversation_id == conversation_id
-        and aliases[raw.local_id][0].content_hash == raw.content_hash
+        and _same_content(aliases[raw.local_id][0], raw)
         and (
             _positive_server_id(raw.server_id) is None
             or aliases[raw.local_id][0].server_id == raw.server_id

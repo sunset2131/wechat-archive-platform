@@ -329,7 +329,7 @@ function toneIconClass(tone: string) {
     <!-- Optional Extra Caption -->
     <div
       v-if="showCaption"
-      class="whitespace-pre-wrap break-words px-1 text-[12.5px] leading-relaxed"
+      class="min-w-0 whitespace-pre-wrap break-words px-1 text-[12.5px] leading-relaxed [overflow-wrap:anywhere]"
       :class="isSelf ? 'text-on-primary-container' : 'text-on-surface-variant'"
     >
       {{ caption }}

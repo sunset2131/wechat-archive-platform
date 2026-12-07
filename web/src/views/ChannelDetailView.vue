@@ -37,6 +37,7 @@ import { senderAvatarClass } from "../chat";
 import {
   cloneFilterDraft,
   createEmptyFilterDraft,
+  filterChannelSources,
   type MessageFilterDraft,
 } from "../messageFilters";
 import {
@@ -198,22 +199,13 @@ function displayedChannelStatus(value: Channel) {
   );
 }
 
-const filteredSources = computed(() => {
-  const q = sourceQuery.value.trim().toLowerCase();
-  const list = sources.value.filter((item) => {
-    if (sourceKind.value === "group" && !item.is_group) return false;
-    if (sourceKind.value === "private" && item.is_group) return false;
-    if (q && !`${item.display_name} ${item.username}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
-  return [...list].sort((a, b) => {
-    if (sourceSort.value === "count") {
-      const diff = (b.archived_count || 0) - (a.archived_count || 0);
-      if (diff !== 0) return diff;
-    }
-    return (a.display_name || a.username).localeCompare(b.display_name || b.username, "zh-CN");
-  });
-});
+const filteredSources = computed(() =>
+  filterChannelSources(sources.value, {
+    query: sourceQuery.value,
+    kind: sourceKind.value,
+    sort: sourceSort.value,
+  }),
+);
 
 function runTime(run: Run) {
   return runStartDisplay(run, timeZone.value);
@@ -1072,8 +1064,10 @@ onUnmounted(() => {
               <Search class="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
               <input
                 v-model="sourceQuery"
+                type="text"
                 class="md-search-pill py-1.5 pl-9 pr-8 text-[12.5px]"
-                placeholder="筛选白名单会话..."
+                placeholder="按会话名称或微信 username 搜索..."
+                aria-label="按会话名称或微信 username 搜索白名单会话"
               />
               <button
                 v-if="sourceQuery"
@@ -1133,7 +1127,7 @@ onUnmounted(() => {
                     : senderAvatarClass(item.username || item.display_name)
                 "
               >
-                {{ (item.display_name || "?").slice(0, 1) }}
+                {{ (item.display_name || item.username || "?").slice(0, 1) }}
               </div>
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-1.5">
@@ -1406,25 +1400,48 @@ onUnmounted(() => {
           </button>
         </div>
         <div class="space-y-2 border-b border-outline-variant/50 p-3.5">
-          <input
-            v-model="sourceQuery"
-            class="md-search-pill py-1.5 text-[13px]"
-            placeholder="筛选会话..."
-          />
-          <div class="md-connected-group p-0.5">
+          <div class="relative">
+            <Search class="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
+            <input
+              v-model="sourceQuery"
+              type="text"
+              class="md-search-pill py-1.5 pl-9 pr-8 text-[13px]"
+              placeholder="按会话名称或微信 username 搜索..."
+              aria-label="按会话名称或微信 username 搜索白名单会话"
+            />
             <button
-              v-for="opt in [
-                { id: 'all', label: '全部' },
-                { id: 'group', label: '群聊' },
-                { id: 'private', label: '私聊' },
-              ] as const"
-              :key="opt.id"
+              v-if="sourceQuery"
               type="button"
-              class="md-connected-item px-2.5 py-1 text-[11px]"
-              :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
-              @click="sourceKind = opt.id"
+              class="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-on-surface/10"
+              aria-label="清空会话搜索"
+              @click="sourceQuery = ''"
             >
-              {{ opt.label }}
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div class="md-connected-group p-0.5">
+              <button
+                v-for="opt in [
+                  { id: 'all', label: '全部' },
+                  { id: 'group', label: '群聊' },
+                  { id: 'private', label: '私聊' },
+                ] as const"
+                :key="opt.id"
+                type="button"
+                class="md-connected-item px-2.5 py-1 text-[11px]"
+                :class="sourceKind === opt.id ? 'md-connected-item-active' : ''"
+                @click="sourceKind = opt.id"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="rounded-full px-2 py-1 text-[11px] font-semibold text-on-surface-variant transition-colors hover:bg-on-surface/[0.06] hover:text-on-surface"
+              @click="sourceSort = sourceSort === 'count' ? 'name' : 'count'"
+            >
+              {{ sourceSort === "count" ? "按消息数" : "按名称" }}
             </button>
           </div>
         </div>
@@ -1433,21 +1450,46 @@ onUnmounted(() => {
             v-for="item in filteredSources"
             :key="item.conversation_id"
             type="button"
-            class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left"
+            class="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition-all duration-150"
             :class="
               selected?.id === item.id
-                ? 'bg-secondary-container text-on-secondary-container'
+                ? 'bg-secondary-container text-on-secondary-container shadow-m3-1'
                 : 'text-on-surface hover:bg-on-surface/[0.06]'
             "
             @click="selectSource(item)"
           >
+            <div
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] text-[13px] font-bold"
+              :class="
+                selected?.id === item.id
+                  ? 'bg-primary text-on-primary'
+                  : senderAvatarClass(item.username || item.display_name)
+              "
+            >
+              {{ (item.display_name || item.username || "?").slice(0, 1) }}
+            </div>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-[13px] font-semibold">{{ item.display_name }}</div>
-              <div class="text-[11px] opacity-75">
-                {{ item.is_group ? "群聊" : "私聊" }} · {{ item.archived_count }} 条
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="truncate text-[13px] font-semibold">
+                  {{ item.display_name || item.username }}
+                </span>
+                <span class="tabular shrink-0 font-mono text-[11px] opacity-75">
+                  {{ (item.archived_count || 0).toLocaleString() }}
+                </span>
+              </div>
+              <div class="mt-0.5 flex items-center gap-1.5 text-[11px] opacity-75">
+                <span>{{ item.is_group ? "群聊" : "私聊" }}</span>
+                <span class="truncate font-mono">{{ item.username }}</span>
               </div>
             </div>
           </button>
+
+          <div
+            v-if="!filteredSources.length"
+            class="px-4 py-12 text-center text-[12.5px] text-on-surface-variant"
+          >
+            {{ sources.length ? "没有匹配的会话" : "白名单为空，请先编辑通道添加会话" }}
+          </div>
         </div>
       </aside>
     </ModalDialog>

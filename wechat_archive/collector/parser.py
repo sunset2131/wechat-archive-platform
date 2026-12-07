@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+from xml.etree.ElementTree import Element
 
 from wechat_cli.core.messages import (
     _collapse_text,
@@ -15,6 +19,9 @@ from wechat_cli.core.messages import (
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _URL_RE = re.compile(r"(?:https?://|//)[^\s<>\"']+", re.IGNORECASE)
+_QUOTE_SENDER_PREFIX_RE = re.compile(r"^wxid_[a-zA-Z0-9_-]+:\s*")
+_ENCODED_OBJECT_RE = re.compile(r"eyJ[a-zA-Z0-9+/_-]{61,}={0,2}")
+_QUOTE_MEDIA_LABELS = {3: "[图片]", 34: "[语音]", 43: "[视频]", 47: "[表情]"}
 
 
 def _safe_url(value: str) -> str:
@@ -43,15 +50,56 @@ def _text(value: str | None, limit: int = 300) -> str:
     return cleaned[:limit] + ("..." if len(cleaned) > limit else "")
 
 
-def _appmsg(content: str) -> dict[str, Any]:
+def _is_encoded_object(value: str) -> bool:
+    if not _ENCODED_OBJECT_RE.fullmatch(value):
+        return False
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        return isinstance(json.loads(decoded), dict)
+    except (binascii.Error, ValueError, RecursionError):
+        return False
+
+
+def _quote_preview(refer: Element) -> str:
+    reference_type, _ = _split_msg_type(refer.findtext("type"))
+    media_label = _QUOTE_MEDIA_LABELS.get(reference_type)
+    if media_label:
+        return media_label
+
+    content = refer.find("content")
+    if content is None:
+        return ""
+    value = (content.text or "").strip()
+    sender_prefix = _QUOTE_SENDER_PREFIX_RE.match(value)
+    payload = value[sender_prefix.end():] if sender_prefix else value
+    if len(content) or (payload.startswith("<") and _parse_xml_root(payload) is not None):
+        return "[引用内容不可预览]"
+    if (reference_type != 1 or sender_prefix) and _is_encoded_object(payload):
+        return "[引用内容不可预览]"
+    return _text(value)
+
+
+def format_quote_text(content_json: dict[str, Any]) -> str:
+    body = content_json.get("title") or "[引用消息]"
+    quote = content_json.get("quote", {})
+    preview = quote.get("content")
+    if not preview:
+        return body
+    name = quote.get("display_name")
+    attribution = f" {name}" if name else ""
+    return f"{body}\n  ↳ 回复{attribution}: {preview}"
+
+
+def _appmsg(content: str, sub_type: int) -> dict[str, Any]:
     root = _parse_xml_root(content)
     if root is None:
         return {}
-    appmsg = root.find(".//appmsg")
+    appmsg = root if root.tag == "appmsg" else root.find(".//appmsg")
     if appmsg is None:
         return {}
-    appmsg_type = _parse_int((appmsg.findtext("type") or "").strip(), 0)
-    title = _text(appmsg.findtext("title"))
+    appmsg_type = _parse_int(appmsg.findtext("type")) or sub_type
+    raw_title = appmsg.findtext("title")
+    title = redact_urls(_collapse_text(raw_title)) if appmsg_type == 57 else _text(raw_title)
     result: dict[str, Any] = {"appmsg_type": appmsg_type, "title": title}
     if appmsg_type == 6 and title:
         result["filename"] = title
@@ -75,7 +123,7 @@ def _appmsg(content: str) -> dict[str, Any]:
     if refer is not None:
         quote = {
             "display_name": _text(refer.findtext("displayname"), 100),
-            "content": _text(refer.findtext("content"), 300),
+            "content": _quote_preview(refer) if appmsg_type == 57 else _text(refer.findtext("content")),
         }
         if quote["display_name"] or quote["content"]:
             result["quote"] = quote
@@ -170,7 +218,7 @@ def parse_content_json(content: str | None, local_type: int) -> dict[str, Any]:
     base_type, sub_type = _split_msg_type(local_type)
     result: dict[str, Any] = {}
     if base_type == 49:
-        result = _appmsg(content)
+        result = _appmsg(content, sub_type)
     elif base_type == 48:
         result = _location(content)
     elif base_type == 50:

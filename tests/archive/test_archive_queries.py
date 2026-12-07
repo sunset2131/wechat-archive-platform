@@ -3,25 +3,30 @@ from __future__ import annotations
 import csv
 import io
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import sha256
+from hashlib import md5, sha256
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 from zipfile import ZipFile
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from wechat_archive.api import exports
 from wechat_archive.api.channel_ports import _ChannelHandler, _ExclusiveHTTPServer
+from wechat_archive.archive.writer import upsert_messages
+from wechat_archive.collector.reader import find_message_tables, read_table_batch
 from wechat_archive.config import get_settings
 from wechat_archive.db.models import (
     Account, AdminUser, Channel, ChannelSource, Conversation, MediaAsset, Message, MessageMedia,
 )
 from wechat_archive.db.session import session_scope
 from wechat_archive.security import hash_password, hash_token
+from wechat_cli.core.messages import collect_chat_history
 
 
 def login(client, username=None, password=None):
@@ -138,6 +143,83 @@ def test_message_filters_share_scope_and_cursor(db, client):
         })
         assert [row["id"] for row in older.json()["messages"]] == [first.id]
         assert client.get(path, headers=auth, params={**params, "end_time": "2026-10-01T02:00:00"}).status_code == 422
+
+
+def test_main_channel_identity_matches_cli_and_respects_whitelist(db, client, tmp_path):
+    channel, conversation, token = seed_channel(db)
+    _, other_conversation, other_token = seed_channel(db)
+    add_message(db, other_conversation, 681, "Other channel", 1)
+    source_db = "message/message_0.db"
+    high_id = 7345678901234567890
+    path = tmp_path / "message_0.db"
+    table = "Msg_" + md5(conversation.username.encode()).hexdigest()
+    create_time = int(datetime(2026, 10, 1, 1, tzinfo=timezone.utc).timestamp())
+    with closing(sqlite3.connect(path)) as sqlite:
+        sqlite.execute(
+            f"CREATE TABLE [{table}] (local_id INTEGER PRIMARY KEY, server_id INTEGER, "
+            "local_type INTEGER, create_time INTEGER, real_sender_id INTEGER, "
+            "message_content TEXT, WCDB_CT_message_content INTEGER)"
+        )
+        sqlite.executemany(f"INSERT INTO [{table}] VALUES (?, ?, 1, ?, 1, ?, 0)", [
+            (681, high_id, create_time, "Server identity"),
+            (682, 0, create_time, "Local identity"),
+        ])
+        sqlite.commit()
+    context = dict(
+        query=conversation.username, username=conversation.username, display_name=conversation.display_name,
+        db_path=str(path), source_db=source_db, table_name=table, is_group=False,
+    )
+    cli_rows, failures = collect_chat_history(context, {}, lambda name, _: name, structured=True)
+    assert not failures
+    tables, errors = find_message_tables({source_db: str(path)}, conversation.username)
+    assert not errors
+    tables[0].source_generation = "identity-test"
+    rows, errors = read_table_batch(
+        tables[0], after_local_id=0, limit=2, is_group=False, chat_username=conversation.username,
+        chat_display_name=conversation.display_name, names={}, display_name_fn=lambda name, _: name,
+        self_username="self",
+    )
+    assert not errors
+    upsert_messages(db, channel.account_id, conversation.id, rows)
+    db.commit()
+
+    base = "/api/channel/v1"
+    headers = {"X-Channel-Token": token}
+    sources = client.get(base + "/sources", headers=headers)
+    assert sources.status_code == 200
+    assert sources.json() == [{
+        "conversation_id": conversation.id, "username": conversation.username, "last_known_name": "",
+    }]
+    username = sources.json()[0]["username"]
+    params = {"conversation_id": conversation.id, "limit": 1, "start_time": "2026-10-01T01:00:00Z"}
+    newest = client.get(base + "/messages", params=params, headers=headers)
+    assert newest.status_code == 200
+    page = newest.json()
+    assert page["has_more"]
+    assert page["messages"][0]["local_id"] == 682
+    assert page["messages"][0]["server_id"] is None
+    older = client.get(base + "/messages", headers=headers, params={
+        **params, "before_id": page["next_before_id"], "before_time": page["next_before_time"],
+    })
+    assert older.status_code == 200
+    assert not older.json()["has_more"]
+    assert older.json()["messages"][0]["server_id"] == str(high_id)
+
+    def identity(row):
+        if int(row["server_id"] or 0) > 0:
+            return f"wechat:{username}:server:{row['server_id']}"
+        return f"wechat:{username}:local:{row['source_db']}:{row['local_id']}"
+
+    api_rows = older.json()["messages"] + page["messages"]
+    assert [(row["source_db"], row["local_id"]) for row in api_rows] == [(source_db, 681), (source_db, 682)]
+    assert [identity(row) for row in api_rows] == [identity(row) for row in cli_rows]
+    assert client.get(base + "/sources").status_code == 401
+    other_headers = {"X-Channel-Token": other_token}
+    assert client.get(base + "/messages", params=params, headers=other_headers).json()["messages"] == []
+    db.execute(delete(ChannelSource).where(ChannelSource.channel_id == channel.id))
+    db.commit()
+    assert client.get(base + "/sources", headers=headers).json() == []
+    assert client.get(base + "/messages", params=params, headers=headers).json()["messages"] == []
 
 
 def test_export_filters_files_and_limits(db, client, monkeypatch, tmp_path):

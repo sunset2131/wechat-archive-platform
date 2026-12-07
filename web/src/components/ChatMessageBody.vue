@@ -1,0 +1,72 @@
+<script setup lang="ts">
+import {
+  FileText,
+  Film,
+  Image as ImageIcon,
+  Link2,
+  Mic,
+  Quote,
+  Smile,
+} from "lucide-vue-next";
+import type { ClassifiedMessage, MessageVisualKind } from "../chat";
+
+defineProps<{
+  classified: ClassifiedMessage;
+  isSelf: boolean;
+}>();
+
+function kindIcon(kind: MessageVisualKind) {
+  if (kind === "image") return ImageIcon;
+  if (kind === "voice") return Mic;
+  if (kind === "video") return Film;
+  if (kind === "file") return FileText;
+  if (kind === "link") return Link2;
+  if (kind === "quote") return Quote;
+  if (kind === "sticker") return Smile;
+  return null;
+}
+</script>
+
+<template>
+  <div class="min-w-0 max-w-full">
+    <div
+      v-if="classified.tag"
+      class="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+      :class="
+        isSelf
+          ? 'bg-on-primary-container/10 text-on-primary-container'
+          : 'bg-surface-container text-on-surface-variant'
+      "
+    >
+      <component :is="kindIcon(classified.kind)" v-if="kindIcon(classified.kind)" class="h-3 w-3 shrink-0" />
+      <span class="truncate">{{ classified.tag }}</span>
+    </div>
+
+    <div class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+      {{ classified.body }}
+    </div>
+
+    <div
+      v-if="classified.quote"
+      class="mt-1.5 min-w-0 rounded-[12px] border-l-2 px-2.5 py-1.5 text-[12.5px] leading-[1.5]"
+      :class="
+        isSelf
+          ? 'border-on-primary-container/35 bg-on-primary-container/10 text-on-primary-container'
+          : 'border-outline-variant bg-surface-container text-on-surface-variant'
+      "
+    >
+      <div
+        v-if="classified.quote.displayName"
+        class="mb-0.5 truncate text-[11px] font-semibold opacity-80"
+      >
+        {{ classified.quote.displayName }}
+      </div>
+      <div
+        class="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        :class="classified.quote.isPlaceholder ? 'italic opacity-75' : ''"
+      >
+        {{ classified.quote.preview }}
+      </div>
+    </div>
+  </div>
+</template>

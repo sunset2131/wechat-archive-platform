@@ -1,4 +1,4 @@
-import type { MessageFilterParams } from "./types";
+import type { ChannelSourceItem, Message, MessageFilterParams } from "./types";
 import { formatAbsolute, localDateTimeToZonedIso, safeTimeZone } from "./time";
 
 export interface MessageBaseTypeOption {
@@ -56,6 +56,205 @@ export function cloneFilterDraft(draft: MessageFilterDraft): MessageFilterDraft 
     start_time: draft.start_time,
     end_time: draft.end_time,
   };
+}
+
+export function updateDraftSenderUsername(
+  draft: MessageFilterDraft,
+  senderUsername: string,
+): MessageFilterDraft {
+  return {
+    ...draft,
+    sender_username: senderUsername,
+  };
+}
+
+export function mergeSenderSuggestions(
+  existing: readonly SenderSuggestion[],
+  incomingMessages: readonly Pick<Message, "sender_username" | "sender_display_name">[],
+): SenderSuggestion[] {
+  const byUsername = new Map<string, string>();
+  for (const item of existing) {
+    const username = (item.username || "").trim();
+    if (!username) continue;
+    const displayName = (item.displayName || "").trim();
+    const prev = byUsername.get(username);
+    if (prev === undefined || (displayName && (!prev || (prev === username && displayName !== username)))) {
+      byUsername.set(username, displayName);
+    }
+  }
+  for (const msg of incomingMessages) {
+    const username = (msg.sender_username || "").trim();
+    if (!username) continue;
+    const displayName = (msg.sender_display_name || "").trim();
+    const prev = byUsername.get(username);
+    if (prev === undefined || (displayName && (!prev || (prev === username && displayName !== username)))) {
+      byUsername.set(username, displayName);
+    }
+  }
+  return Array.from(byUsername.entries())
+    .map(([username, displayName]) => ({ username, displayName }))
+    .sort((a, b) => {
+      const nameOrder = (a.displayName || a.username).localeCompare(
+        b.displayName || b.username,
+        "zh-CN",
+      );
+      return nameOrder !== 0 ? nameOrder : a.username.localeCompare(b.username);
+    });
+}
+
+export function accumulateScopedSenderSuggestions(options: {
+  currentScopeKey: string;
+  requestScopeKey: string;
+  existing: readonly SenderSuggestion[];
+  incomingMessages: readonly Pick<Message, "sender_username" | "sender_display_name">[];
+  stale?: boolean;
+}): SenderSuggestion[] {
+  if (
+    options.stale ||
+    !options.requestScopeKey ||
+    options.requestScopeKey !== options.currentScopeKey
+  ) {
+    return [...options.existing];
+  }
+  if (!options.incomingMessages.length) {
+    return [...options.existing];
+  }
+  return mergeSenderSuggestions(options.existing, options.incomingMessages);
+}
+
+export function findSenderSuggestionIndex(
+  suggestions: readonly SenderSuggestion[],
+  username: string,
+): number {
+  const trimmed = username.trim();
+  if (!trimmed) return -1;
+  return suggestions.findIndex((item) => item.username === trimmed);
+}
+
+export function nextSenderSuggestionIndex(
+  currentIndex: number,
+  total: number,
+  key: string,
+): number | null {
+  if (total <= 0) return null;
+  if (key === "ArrowDown") {
+    return currentIndex < 0 ? 0 : (currentIndex + 1) % total;
+  }
+  if (key === "ArrowUp") {
+    return currentIndex < 0 ? total - 1 : (currentIndex - 1 + total) % total;
+  }
+  if (key === "Home") return 0;
+  if (key === "End") return total - 1;
+  return null;
+}
+
+export function isImeComposingKeyEvent(
+  event: Pick<KeyboardEvent, "isComposing" | "key"> & { keyCode?: number },
+  composing = false,
+): boolean {
+  return Boolean(composing || event.isComposing || event.key === "Process" || event.keyCode === 229);
+}
+
+export type SenderMenuKeySource = "input" | "trigger" | "listbox";
+
+export type SenderMenuKeyAction =
+  | { type: "noop" }
+  | { type: "open"; opener: "input" | "trigger"; focusListbox: boolean; initialIndex?: number }
+  | { type: "move"; key: string }
+  | { type: "select"; index: number }
+  | { type: "close"; restoreFocus: boolean; focusTarget?: "input" | "trigger"; stopPropagation?: boolean; defer?: boolean };
+
+export function resolveSenderMenuKeyAction(options: {
+  source: SenderMenuKeySource;
+  event: Pick<KeyboardEvent, "key" | "altKey" | "isComposing"> & { keyCode?: number };
+  composing?: boolean;
+  disabled?: boolean;
+  open: boolean;
+  total: number;
+  activeIndex: number;
+  matchedIndex: number;
+}): SenderMenuKeyAction {
+  const { source, event, composing = false, disabled = false, open, total, activeIndex, matchedIndex } = options;
+  if (disabled || total <= 0 || isImeComposingKeyEvent(event, composing)) return { type: "noop" };
+
+  const arrowUpStart = matchedIndex >= 0 ? matchedIndex : total - 1;
+  const hasActive = activeIndex >= 0 && activeIndex < total;
+
+  if (source === "input") {
+    if ((event.altKey && event.key === "ArrowDown") || event.key === "F4") {
+      return { type: "open", opener: "input", focusListbox: false };
+    }
+    if (event.altKey && event.key === "ArrowUp" && open) {
+      return { type: "close", restoreFocus: true, focusTarget: "input" };
+    }
+    if (event.key === "ArrowDown") {
+      return open ? { type: "move", key: "ArrowDown" } : { type: "open", opener: "input", focusListbox: false };
+    }
+    if (event.key === "ArrowUp") {
+      return open
+        ? { type: "move", key: "ArrowUp" }
+        : { type: "open", opener: "input", focusListbox: false, initialIndex: arrowUpStart };
+    }
+    if (event.key === "Enter" && open && hasActive) return { type: "select", index: activeIndex };
+    if (event.key === "Escape" && open) {
+      return { type: "close", restoreFocus: true, focusTarget: "input", stopPropagation: true };
+    }
+    if (event.key === "Tab" && open) return { type: "close", restoreFocus: false };
+    return { type: "noop" };
+  }
+
+  if (source === "trigger") {
+    if (event.key === "ArrowDown") return { type: "open", opener: "trigger", focusListbox: true };
+    if (event.key === "ArrowUp") {
+      return { type: "open", opener: "trigger", focusListbox: true, initialIndex: arrowUpStart };
+    }
+    if (event.key === "Escape" && open) {
+      return { type: "close", restoreFocus: true, focusTarget: "trigger", stopPropagation: true };
+    }
+    return { type: "noop" };
+  }
+
+  if (!open) return { type: "noop" };
+  if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+    return { type: "move", key: event.key };
+  }
+  if ((event.key === "Enter" || event.key === " ") && hasActive) return { type: "select", index: activeIndex };
+  if (event.key === "Escape") return { type: "close", restoreFocus: true, stopPropagation: true };
+  if (event.key === "Tab") return { type: "close", restoreFocus: false, defer: true };
+  return { type: "noop" };
+}
+
+export type ChannelSourceKindFilter = "all" | "group" | "private";
+export type ChannelSourceSortMode = "count" | "name";
+
+export function filterChannelSources<
+  T extends Pick<ChannelSourceItem, "display_name" | "username" | "is_group" | "archived_count">,
+>(
+  sources: readonly T[],
+  options: {
+    query?: string;
+    kind?: ChannelSourceKindFilter;
+    sort?: ChannelSourceSortMode;
+  } = {},
+): T[] {
+  const q = (options.query || "").trim().toLowerCase();
+  const kind = options.kind ?? "all";
+  const sort = options.sort ?? "count";
+  const list = sources.filter((item) => {
+    if (kind === "group" && !item.is_group) return false;
+    if (kind === "private" && item.is_group) return false;
+    if (q && !`${item.display_name || ""} ${item.username || ""}`.toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+  return [...list].sort((a, b) => {
+    if (sort === "count") {
+      const diff = (b.archived_count || 0) - (a.archived_count || 0);
+      if (diff !== 0) return diff;
+    }
+    return (a.display_name || a.username).localeCompare(b.display_name || b.username, "zh-CN");
+  });
 }
 
 export function isPresetBaseType(value: string): boolean {

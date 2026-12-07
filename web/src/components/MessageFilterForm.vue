@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { AlertCircle, Clock } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { AlertCircle, Check, ChevronDown, Clock, Users, X } from "lucide-vue-next";
+import { senderAvatarClass } from "../chat";
 import { validateDateTimeInZone } from "../dateTimePicker";
 import {
   CUSTOM_BASE_TYPE_SENTINEL,
   MESSAGE_BASE_TYPE_OPTIONS,
+  findSenderSuggestionIndex,
   isPresetBaseType,
+  nextSenderSuggestionIndex,
+  resolveSenderMenuKeyAction,
+  updateDraftSenderUsername,
   type MessageFilterDraft,
+  type SenderMenuKeySource,
   type SenderSuggestion,
 } from "../messageFilters";
+import { registerTransientOverlay } from "../modal";
 import { safeTimeZone, timeZoneDisplayLabel } from "../time";
 import M3DateTimeField from "./ui/M3DateTimeField.vue";
 
@@ -105,14 +112,222 @@ function onSelectBaseType(event: Event) {
   }
 }
 
-const senderDatalistId = computed(() => `${props.idPrefix}-sender-suggestions`);
+const senderFieldRef = ref<HTMLElement | null>(null);
+const senderInputRef = ref<HTMLInputElement | null>(null);
+const senderMenuTriggerRef = ref<HTMLButtonElement | null>(null);
+const senderListboxRef = ref<HTMLElement | null>(null);
+const senderMenuOpen = ref(false);
+const senderInputComposing = ref(false);
+const activeSuggestionIndex = ref(-1);
+let lastMenuOpener: "input" | "trigger" = "input";
+let deferredCloseTimer: number | undefined;
+
+const hasSenderSuggestions = computed(() => props.senderSuggestions.length > 0);
+const trimmedSender = computed(() => props.modelValue.sender_username.trim());
+const matchedSenderIndex = computed(() =>
+  findSenderSuggestionIndex(props.senderSuggestions, props.modelValue.sender_username),
+);
+const senderListboxId = computed(() => `${props.idPrefix}-sender-listbox`);
+const senderHintId = computed(() => `${props.idPrefix}-sender-hint`);
+const activeOptionId = computed(() =>
+  activeSuggestionIndex.value >= 0 && activeSuggestionIndex.value < props.senderSuggestions.length
+    ? `${props.idPrefix}-sender-option-${activeSuggestionIndex.value}`
+    : "",
+);
+
+function clearDeferredClose() {
+  if (deferredCloseTimer !== undefined) {
+    window.clearTimeout(deferredCloseTimer);
+    deferredCloseTimer = undefined;
+  }
+}
+
+function scrollActiveOptionIntoView() {
+  if (activeSuggestionIndex.value < 0) return;
+  senderListboxRef.value
+    ?.querySelector<HTMLElement>(`[data-sender-option-index="${activeSuggestionIndex.value}"]`)
+    ?.scrollIntoView?.({ block: "nearest" });
+}
+
+function openSenderMenu(opener: "input" | "trigger", focusListbox: boolean, initialIndex?: number) {
+  if (props.disabled || !hasSenderSuggestions.value) return;
+  clearDeferredClose();
+  lastMenuOpener = opener;
+  const total = props.senderSuggestions.length;
+  activeSuggestionIndex.value =
+    initialIndex !== undefined
+      ? Math.max(0, Math.min(initialIndex, total - 1))
+      : matchedSenderIndex.value >= 0
+        ? matchedSenderIndex.value
+        : 0;
+  senderMenuOpen.value = true;
+  void nextTick(() => {
+    if (focusListbox) senderListboxRef.value?.focus({ preventScroll: true });
+    scrollActiveOptionIntoView();
+  });
+}
+
+function closeSenderMenu(options: { restoreFocus?: boolean; focusTarget?: "input" | "trigger" } = {}) {
+  clearDeferredClose();
+  if (senderMenuOpen.value && options.restoreFocus) {
+    const target = options.focusTarget ?? lastMenuOpener;
+    (target === "trigger" ? senderMenuTriggerRef.value : senderInputRef.value)?.focus({
+      preventScroll: true,
+    });
+  }
+  senderMenuOpen.value = false;
+  activeSuggestionIndex.value = -1;
+}
+
+function scheduleDeferredClose() {
+  clearDeferredClose();
+  deferredCloseTimer = window.setTimeout(() => {
+    deferredCloseTimer = undefined;
+    if (!senderMenuOpen.value) return;
+    if (document.activeElement && senderListboxRef.value?.contains(document.activeElement)) return;
+    closeSenderMenu({ restoreFocus: false });
+  }, 0);
+}
+
+function toggleSenderMenu() {
+  if (senderMenuOpen.value) {
+    closeSenderMenu({ restoreFocus: true, focusTarget: "trigger" });
+  } else {
+    openSenderMenu("trigger", true);
+  }
+}
+
+function selectSenderSuggestion(username: string) {
+  emit("update:modelValue", updateDraftSenderUsername(props.modelValue, username));
+  closeSenderMenu({ restoreFocus: true, focusTarget: "input" });
+}
+
+function clearSenderOnly() {
+  if (props.disabled) return;
+  emit("update:modelValue", updateDraftSenderUsername(props.modelValue, ""));
+  if (senderMenuOpen.value) {
+    closeSenderMenu({ restoreFocus: true, focusTarget: "input" });
+  } else {
+    senderInputRef.value?.focus({ preventScroll: true });
+  }
+}
+
+function onSenderInputFocus() {
+  if (senderMenuOpen.value) lastMenuOpener = "input";
+}
+
+function onSenderInput(event: Event) {
+  const value = (event.target as HTMLInputElement).value;
+  emit("update:modelValue", updateDraftSenderUsername(props.modelValue, value));
+  if (senderMenuOpen.value) {
+    activeSuggestionIndex.value = findSenderSuggestionIndex(props.senderSuggestions, value);
+  }
+}
+
+function handleSenderKeydown(source: SenderMenuKeySource, event: KeyboardEvent) {
+  const action = resolveSenderMenuKeyAction({
+    source,
+    event,
+    composing: source === "input" && senderInputComposing.value,
+    disabled: props.disabled,
+    open: senderMenuOpen.value,
+    total: props.senderSuggestions.length,
+    activeIndex: activeSuggestionIndex.value,
+    matchedIndex: matchedSenderIndex.value,
+  });
+  if (action.type === "noop") return;
+  if (action.type === "open") {
+    event.preventDefault();
+    openSenderMenu(action.opener, action.focusListbox, action.initialIndex);
+    return;
+  }
+  if (action.type === "move") {
+    event.preventDefault();
+    const next = nextSenderSuggestionIndex(
+      activeSuggestionIndex.value,
+      props.senderSuggestions.length,
+      action.key,
+    );
+    if (next !== null) {
+      activeSuggestionIndex.value = next;
+      void nextTick(scrollActiveOptionIntoView);
+    }
+    return;
+  }
+  if (action.type === "select") {
+    event.preventDefault();
+    const chosen = props.senderSuggestions[action.index];
+    if (chosen) selectSenderSuggestion(chosen.username);
+    return;
+  }
+  if (action.defer) {
+    scheduleDeferredClose();
+    return;
+  }
+  if (action.restoreFocus) event.preventDefault();
+  if (action.stopPropagation) event.stopPropagation();
+  closeSenderMenu({ restoreFocus: action.restoreFocus, focusTarget: action.focusTarget });
+}
+
+function onSenderFieldFocusOut(event: FocusEvent) {
+  if (!senderMenuOpen.value) return;
+  const nextTarget = event.relatedTarget as Node | null;
+  if (nextTarget && senderFieldRef.value?.contains(nextTarget)) return;
+  scheduleDeferredClose();
+}
+
+function senderOptionClass(item: SenderSuggestion, index: number): string {
+  const selected = item.username === trimmedSender.value;
+  const active = index === activeSuggestionIndex.value;
+  if (selected) {
+    return active
+      ? "bg-secondary-container text-on-secondary-container ring-2 ring-primary/45"
+      : "bg-secondary-container/80 text-on-secondary-container";
+  }
+  return active
+    ? "bg-on-surface/[0.09] text-on-surface ring-1 ring-primary/35"
+    : "text-on-surface hover:bg-on-surface/[0.06]";
+}
+
+function onDocumentPointerDown(event: Event) {
+  const target = event.target as Node | null;
+  if (senderMenuOpen.value && target && senderFieldRef.value && !senderFieldRef.value.contains(target)) {
+    closeSenderMenu({ restoreFocus: false });
+  }
+}
+
+watch(
+  [() => props.disabled, () => props.senderSuggestions] as const,
+  ([isDisabled, nextList]) => {
+    if (!senderMenuOpen.value) return;
+    if (isDisabled || !nextList.length) {
+      const focusInside = Boolean(
+        document.activeElement && senderListboxRef.value?.contains(document.activeElement),
+      );
+      closeSenderMenu({ restoreFocus: !isDisabled && focusInside, focusTarget: "input" });
+    } else if (activeSuggestionIndex.value >= nextList.length) {
+      activeSuggestionIndex.value = nextList.length - 1;
+    }
+  },
+);
+
+const unregisterOverlay = registerTransientOverlay((opts) => {
+  if (senderMenuOpen.value) closeSenderMenu({ restoreFocus: opts?.restoreFocus ?? false });
+});
+
+onMounted(() => document.addEventListener("pointerdown", onDocumentPointerDown));
+onBeforeUnmount(() => {
+  clearDeferredClose();
+  unregisterOverlay();
+  document.removeEventListener("pointerdown", onDocumentPointerDown);
+});
 </script>
 
 <template>
   <div :class="compact ? 'space-y-3' : 'space-y-3.5'">
     <!-- Row 1: Keyword, Sender Username, Message Base Type -->
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      <div class="space-y-1">
+      <div class="min-w-0 space-y-1">
         <label
           :for="`${idPrefix}-q`"
           class="block text-[11.5px] font-semibold text-on-surface-variant"
@@ -130,35 +345,154 @@ const senderDatalistId = computed(() => `${props.idPrefix}-sender-suggestions`);
         />
       </div>
 
-      <div class="space-y-1">
+      <div class="min-w-0 space-y-1">
         <label
           :for="`${idPrefix}-sender`"
           class="block text-[11.5px] font-semibold text-on-surface-variant"
         >
           发送者用户名（精确匹配）
         </label>
-        <input
-          :id="`${idPrefix}-sender`"
-          type="text"
-          class="md-input-sm font-mono"
-          :value="modelValue.sender_username"
-          :disabled="disabled"
-          :list="senderSuggestions.length ? senderDatalistId : undefined"
-          placeholder="填写稳定用户名，如 wxid_..."
-          @input="updateField('sender_username', ($event.target as HTMLInputElement).value)"
-        />
-        <datalist v-if="senderSuggestions.length" :id="senderDatalistId">
-          <option
-            v-for="item in senderSuggestions"
-            :key="item.username"
-            :value="item.username"
+        <div
+          ref="senderFieldRef"
+          class="relative min-w-0"
+          @focusout="onSenderFieldFocusOut"
+        >
+          <div
+            class="flex min-w-0 items-center gap-1 rounded-[12px] border bg-surface-lowest pl-3 pr-1.5 transition-all duration-150"
+            :class="[
+              disabled
+                ? 'cursor-not-allowed border-outline/40 bg-surface-container/60 opacity-60'
+                : senderMenuOpen
+                  ? 'border-primary ring-2 ring-primary/20'
+                  : 'border-outline/60 hover:border-on-surface/50 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20',
+            ]"
           >
-            {{ item.displayName && item.displayName !== item.username ? `${item.displayName} (${item.username})` : item.username }}
-          </option>
-        </datalist>
+            <input
+              :id="`${idPrefix}-sender`"
+              ref="senderInputRef"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              class="min-w-0 flex-1 bg-transparent py-2 font-mono text-[13px] text-on-surface placeholder:font-sans placeholder:text-on-surface-variant/60 outline-none disabled:cursor-not-allowed"
+              :value="modelValue.sender_username"
+              :disabled="disabled"
+              :role="hasSenderSuggestions ? 'combobox' : undefined"
+              :aria-expanded="hasSenderSuggestions ? senderMenuOpen : undefined"
+              :aria-controls="hasSenderSuggestions && senderMenuOpen ? senderListboxId : undefined"
+              :aria-autocomplete="hasSenderSuggestions ? 'list' : undefined"
+              :aria-activedescendant="senderMenuOpen && activeOptionId ? activeOptionId : undefined"
+              :aria-describedby="hasSenderSuggestions ? senderHintId : undefined"
+              placeholder="填写稳定用户名，如 wxid_..."
+              @focus="onSenderInputFocus"
+              @compositionstart="senderInputComposing = true"
+              @compositionend="senderInputComposing = false"
+              @input="onSenderInput"
+              @keydown="handleSenderKeydown('input', $event)"
+            />
+            <button
+              v-if="modelValue.sender_username && !disabled"
+              type="button"
+              class="md-icon-btn h-6 w-6"
+              aria-label="清除发送者条件"
+              title="清除发送者条件"
+              @click="clearSenderOnly"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+            <button
+              v-if="hasSenderSuggestions"
+              ref="senderMenuTriggerRef"
+              type="button"
+              class="inline-flex h-7 shrink-0 items-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-40"
+              :class="
+                senderMenuOpen
+                  ? 'bg-secondary-container text-on-secondary-container'
+                  : 'bg-surface-container text-on-surface-variant hover:bg-surface-high hover:text-on-surface'
+              "
+              :disabled="disabled"
+              aria-haspopup="listbox"
+              :aria-expanded="senderMenuOpen"
+              :aria-controls="senderMenuOpen ? senderListboxId : undefined"
+              :aria-label="`选择已加载发送者候选（${senderSuggestions.length} 位）`"
+              title="从当前会话已加载消息的发送者中选择"
+              @click="toggleSenderMenu"
+              @keydown="handleSenderKeydown('trigger', $event)"
+            >
+              <Users class="h-3.5 w-3.5 shrink-0" />
+              <span class="tabular font-mono text-[11px]">{{ senderSuggestions.length }}</span>
+              <ChevronDown
+                class="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                :class="senderMenuOpen ? 'rotate-180' : ''"
+              />
+            </button>
+          </div>
+
+          <Transition name="m3-dialog">
+            <div
+              v-if="hasSenderSuggestions && senderMenuOpen"
+              :id="senderListboxId"
+              ref="senderListboxRef"
+              role="listbox"
+              tabindex="-1"
+              aria-label="当前会话已加载的发送者候选"
+              :aria-activedescendant="activeOptionId || undefined"
+              class="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-[min(15rem,45vh)] max-w-full space-y-0.5 overflow-y-auto overflow-x-hidden rounded-[20px] border border-outline-variant/65 bg-surface-high p-1.5 text-on-surface shadow-m3-3 outline-none scroll-thin"
+              @keydown="handleSenderKeydown('listbox', $event)"
+            >
+              <button
+                v-for="(item, idx) in senderSuggestions"
+                :id="`${idPrefix}-sender-option-${idx}`"
+                :key="item.username"
+                type="button"
+                role="option"
+                tabindex="-1"
+                :aria-selected="item.username === trimmedSender"
+                :data-sender-option-index="idx"
+                class="flex w-full min-w-0 items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors outline-none"
+                :class="senderOptionClass(item, idx)"
+                @mouseenter="activeSuggestionIndex = idx"
+                @mousedown.prevent
+                @click="selectSenderSuggestion(item.username)"
+              >
+                <span
+                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] text-[11.5px] font-bold"
+                  :class="
+                    item.username === trimmedSender
+                      ? 'bg-primary text-on-primary'
+                      : senderAvatarClass(item.username || item.displayName)
+                  "
+                >
+                  {{ (item.displayName || item.username).slice(0, 1) }}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[12.5px] font-semibold leading-tight">
+                    {{ item.displayName && item.displayName !== item.username ? item.displayName : item.username }}
+                  </span>
+                  <span
+                    v-if="item.displayName && item.displayName !== item.username"
+                    class="block truncate font-mono text-[11px] opacity-75"
+                  >
+                    {{ item.username }}
+                  </span>
+                </span>
+                <Check
+                  v-if="item.username === trimmedSender"
+                  class="h-4 w-4 shrink-0 text-primary"
+                />
+              </button>
+            </div>
+          </Transition>
+        </div>
+        <p
+          v-if="hasSenderSuggestions"
+          :id="senderHintId"
+          class="break-words text-[11px] leading-snug text-on-surface-variant/85"
+        >
+          候选仅来自当前会话已加载消息，支持手动输入完整 username 精确匹配。
+        </p>
       </div>
 
-      <div class="space-y-1 sm:col-span-2 lg:col-span-1">
+      <div class="min-w-0 space-y-1 sm:col-span-2 lg:col-span-1">
         <label
           :for="`${idPrefix}-type`"
           class="block text-[11.5px] font-semibold text-on-surface-variant"

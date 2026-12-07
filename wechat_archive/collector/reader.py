@@ -22,7 +22,7 @@ from wechat_cli.core.messages import (
     format_msg_type,
 )
 
-from .parser import parse_content_json, redact_urls
+from .parser import format_quote_text, parse_content_json, redact_urls
 
 _zstd_dctx = zstd.ZstdDecompressor()
 _REQUIRED_COLUMNS = {
@@ -343,21 +343,30 @@ def _build_message(
         values["source"], values["WCDB_CT_source"]
     )
 
+    # Some group app messages contain XML directly. A sender prefix inside
+    # a quoted payload must not split the outer message's XML.
+    appmsg_is_xml = base_type == 49 and content_raw.lstrip().startswith("<")
     sender_from_content, text_body = _parse_message_content(
-        content_raw, local_type, is_group
+        content_raw, local_type, is_group and not appmsg_is_xml
     )
-    _, content_text = _format_message_text(
-        local_id,
-        local_type,
-        content_raw,
-        is_group,
-        chat_username,
-        chat_display_name,
-        names,
-        display_name_fn,
-        create_time_ts=create_time,
-        resolve_media=False,
-    )
+    content_json = parse_content_json(text_body or content_raw, local_type)
+    if base_type == 49 and content_json.get("appmsg_type") == 57:
+        content_text = format_quote_text(content_json)
+        msg_type_label = "引用回复"
+    else:
+        _, content_text = _format_message_text(
+            local_id,
+            local_type,
+            content_raw,
+            is_group,
+            chat_username,
+            chat_display_name,
+            names,
+            display_name_fn,
+            create_time_ts=create_time,
+            resolve_media=False,
+        )
+        msg_type_label = format_msg_type(local_type)
 
     sender_username = id_to_username.get(real_sender_id, "")
     if not sender_username and sender_from_content:
@@ -376,12 +385,10 @@ def _build_message(
             not sender_username and real_sender_id == 1
         )
 
-    content_json = parse_content_json(text_body or content_raw, local_type)
     if content_encoding == "base64":
         content_json = {**content_json, "raw_encoding": "base64"}
     if source_encoding == "base64":
         content_json = {**content_json, "source_encoding": "base64"}
-    msg_type_label = format_msg_type(local_type)
     content_text = _safe_content_text(content_text, content_json, base_type, msg_type_label)
 
     return RawMessage(
