@@ -110,12 +110,14 @@ def _ensure_xor_key(db, account, config_path) -> int | None:
     from ..collector.media import _image_key_config
 
     configured = _image_key_config(config_path).get("xor_key")
-    if isinstance(configured, int) and 0 <= configured <= 255:
-        return configured
+    if not isinstance(configured, int) or not 0 <= configured <= 255:
+        configured = None
     learned = learn_xor_key(db, account)
-    if learned is not None and config_path is not None:
-        remember_xor_key(config_path, learned)
-    return learned
+    if learned is not None:
+        if config_path is not None and learned != configured:
+            remember_xor_key(config_path, learned)
+        return learned
+    return configured
 
 
 def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) -> int:
@@ -211,8 +213,9 @@ def _run_guided(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str
             if result.matched:
                 done = set(result.matched)
                 total_matched += len(done)
-                remaining = [target for target in remaining if target.md5 not in done]
-                print(f"本轮补回 {len(done)} 张，剩余 {len(remaining)} 张")
+                if args.apply:
+                    remaining = [target for target in remaining if target.md5 not in done]
+                print(f"本轮{'补回' if args.apply else '可补回'} {len(done)} 张，剩余 {len(remaining)} 张")
             time.sleep(max(2.0, args.interval))
     _write_summary(
         {
@@ -242,7 +245,7 @@ def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) 
     if not remaining:
         print("没有待补采图片")
         return EXIT_OK
-    started_at = time.time() - 5
+    started_at = time.time() - 3600
     print(f"准备走查：还缺 {len(remaining)} 张。请保持微信图片查看器在前台；Ctrl+C 停止。")
     harvested_total: list[str] = []
     with advisory_session(f"wechat-image-warmup:{wxid}") as db:
@@ -283,6 +286,7 @@ def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) 
             max_minutes=args.minutes,
             step_seconds=args.step_seconds,
             harvest_every=args.harvest_every,
+            no_progress_seconds=args.no_progress_seconds,
             close_on_exit=not args.keep_open,
         )
         if remaining:
@@ -291,7 +295,8 @@ def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) 
                 account,
                 remaining,
                 apply=True,
-                since=started_at,
+                max_files=args.max_files,
+                max_file_bytes=args.max_file_bytes,
                 talker_hash=talker_hash,
                 xor_key=xor_key,
             )
@@ -358,6 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     walk.add_argument("--max-files", type=int, default=None)
     walk.add_argument("--max-file-bytes", type=int, default=64 * 1024 * 1024)
     walk.add_argument("--keep-open", action="store_true", help="结束时保留查看器")
+    walk.add_argument("--no-progress-seconds", type=float, default=240.0)
     walk.set_defaults(func="walk")
     return parser
 
@@ -371,6 +377,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
     setup_logging(args.log_level or settings.log_level, settings.log_dir)
+    if args.month:
+        import re as _re
+
+        if not _re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", args.month):
+            print("--month 必须形如 YYYY-MM", file=sys.stderr)
+            return EXIT_USAGE
     targets = _load_targets(args)
     if args.command == "plan":
         _print_plan(targets, as_json=args.json)

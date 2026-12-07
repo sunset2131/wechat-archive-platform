@@ -65,11 +65,8 @@ class WindowsViewerWalker:
         return w.process_names().get(w.window_pid(fg), "").lower() == "weixin.exe"
 
     def _preview_is_foreground(self) -> bool:
-        fg = w.foreground_window()
-        if fg == self.preview_hwnd:
-            return True
-        title = w._window_text(fg)
-        return all(keyword in title for keyword in PREVIEW_KEYWORDS)
+        """Only the viewer itself may receive keys; anything else stops the walk."""
+        return bool(self.preview_hwnd) and w.foreground_window() == self.preview_hwnd
 
     def step(self) -> bool:
         if not self.foreground_ok():
@@ -77,13 +74,9 @@ class WindowsViewerWalker:
         if not _preview_windows():
             return False
         if not self._preview_is_foreground():
-            # A 视频号/视频 player can take the keyboard; leave it and return to
-            # the image viewer before sending the navigation key again.
-            w.press(w.VK_ESCAPE)
-            time.sleep(0.35)
-            w.activate(self.preview_hwnd or 0)
-            if not self._preview_is_foreground():
-                return False
+            # A video player or any other window took the keyboard. Do not steal
+            # focus back: stop and let the operator decide.
+            return False
         w.press(w.VK_LEFT)
         return True
 
@@ -92,6 +85,8 @@ class WindowsViewerWalker:
             return
         self._closed = True
         try:
+            if self.preview_hwnd and w.foreground_window() != self.preview_hwnd:
+                return
             w.press(w.VK_ESCAPE)
         except Exception:  # pragma: no cover - best effort
             pass
@@ -147,6 +142,7 @@ def walk_viewer(
             result.steps += 1
             sleep(step_seconds)
             if result.steps % max(1, harvest_every) == 0:
+                logger.info("走查进度：%s 步，%s 秒，待补 %s 张", result.steps, int(clock() - started), len(pending))
                 landed = {digest.lower() for digest in harvest()}
                 fresh = landed & pending
                 if fresh:

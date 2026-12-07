@@ -170,7 +170,9 @@ def sweep_missing(
 ) -> SweepResult:
     """Decode local files and archive every one whose MD5 matches a target."""
     result = SweepResult()
-    wanted = {target.md5: target for target in targets}
+    wanted: dict[str, list[WarmupTarget]] = {}
+    for target in targets:
+        wanted.setdefault(target.md5, []).append(target)
     if not wanted:
         return result
     root = _wechat_root(account)
@@ -188,6 +190,13 @@ def sweep_missing(
 
     key_config = _image_key_config(account_config)
     keys = list(key_config.get("keys") or [])
+    if not keys:
+        from ..collector.media import _refresh_image_key
+
+        refreshed, refreshed_xor = _refresh_image_key(root)
+        keys = list(refreshed)
+        if refreshed_xor is not None:
+            key_config["xor_key"] = refreshed_xor
     configured_xor = key_config.get("xor_key")
     if xor_key is None and isinstance(configured_xor, int) and 0 <= configured_xor <= 255:
         xor_key = configured_xor
@@ -218,10 +227,7 @@ def sweep_missing(
             result.decoded_files += 1
         if digest is None:
             continue
-        target = wanted[digest]
-        message = messages.get(target.message_id)
-        if message is None:
-            continue
+        matches = wanted[digest]
         if apply:
             decoded = decode_image(
                 path,
@@ -231,10 +237,16 @@ def sweep_missing(
                 expected_md5=digest,
             )
             if decoded.status != "available" or decoded.data is None:
-                logger.debug("图片 %s 复核未通过：%s", target.md5[:8], decoded.status)
+                logger.debug("图片 %s 复核未通过：%s", digest[:8], decoded.status)
                 continue
-            _save_decoded(db, message, "original", decoded)
-            logger.info("本地扫描补回图片：消息 %s", message.id)
+            for target in matches:
+                message = messages.get(target.message_id)
+                if message is None:
+                    continue
+                _save_decoded(db, message, "original", decoded)
+                logger.info("本地扫描补回图片：消息 %s", message.id)
+            if matches:
+                db.commit()
         result.matched.append(digest)
         wanted.pop(digest, None)
         if not wanted:

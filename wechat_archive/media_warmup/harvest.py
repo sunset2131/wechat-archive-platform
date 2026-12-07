@@ -213,9 +213,23 @@ def remember_xor_key(config_path, value: int) -> None:
     if payload.get("image_xor_key") == value:
         return
     payload["image_xor_key"] = int(value)
+    import os
+    import tempfile
+
+    temporary = None
     try:
-        config_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        fd, temporary = tempfile.mkstemp(prefix=".config-", dir=config_path.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, config_path)
+        temporary = None
     except OSError:
         logger.debug("无法写入 image_xor_key", exc_info=False)
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass

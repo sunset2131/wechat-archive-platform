@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -97,7 +98,26 @@ def _upsert_reference(
     item.status = status
     item.error_summary = error_summary[:500] if error_summary else None
     item.recovery_hint = recovery_hint[:500] if recovery_hint else None
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Another writer inserted the same (message, variant) row first.
+        db.rollback()
+        item = db.scalar(
+            select(MessageMedia).where(
+                MessageMedia.message_id == message_id,
+                MessageMedia.variant == variant,
+            )
+        )
+        if item is None:
+            raise
+        if item.status == "available" and status != "available" and not allow_downgrade:
+            return item
+        item.asset_id = asset.id if asset else None
+        item.status = status
+        item.error_summary = error_summary[:500] if error_summary else None
+        item.recovery_hint = recovery_hint[:500] if recovery_hint else None
+        db.flush()
     return item
 
 

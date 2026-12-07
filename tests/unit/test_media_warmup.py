@@ -347,3 +347,42 @@ def test_plaintext_candidates_falls_back_to_guesses():
     candidates = list(_plaintext_candidates(data, [key]))
 
     assert plaintext in candidates
+
+
+def test_sweep_ingests_every_message_sharing_the_md5(tmp_path: Path, monkeypatch):
+    from wechat_archive.media_warmup import sweep as sweep_module
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
+    monkeypatch.setenv("ARCHIVE_ADMIN_PASSWORD", "another-secure-password")
+    monkeypatch.setenv("ARCHIVE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("WECHAT_CLI_HOME", str(tmp_path / "home"))
+
+    jpeg = b"\xff\xd8\xff\xe0duplicate-image"
+    digest = hashlib.md5(jpeg).hexdigest()
+    db_root = tmp_path / "db_storage"
+    image_dir = db_root.parent / "msg" / "attach" / "talker" / "2026-07" / "Img"
+    image_dir.mkdir(parents=True)
+    (image_dir / "one.dat").write_bytes(jpeg)
+    account = Account(wxid="wxid_test", db_dir=str(db_root))
+    messages = [
+        Message(id=1, account_id=1, conversation_id=1, base_type=3),
+        Message(id=2, account_id=1, conversation_id=1, base_type=3),
+    ]
+    saved: list[int] = []
+    monkeypatch.setattr(
+        sweep_module,
+        "_save_decoded",
+        lambda _db, message, _variant, _result: saved.append(message.id),
+    )
+    db = _FakeDb(messages)
+
+    result = sweep_module.sweep_missing(
+        db,
+        account,
+        [_target(digest, message_id=1), _target(digest, message_id=2)],
+        apply=True,
+    )
+
+    assert result.matched == [digest]
+    assert sorted(saved) == [1, 2]
