@@ -18,8 +18,8 @@ import {
   canResumeBackfill,
   canStartBackfill,
   computeBackfillProgress,
-  hasRetriableBackfillItems,
   isBackfillActive,
+  shouldOfferRetryBackfill,
 } from "../media";
 import { formatAbsolute } from "../time";
 import StatusPill from "./ui/StatusPill.vue";
@@ -65,9 +65,7 @@ const badges = computed(() => backfillCountBadges(props.job?.status_counts));
 const allowStart = computed(() => canStartBackfill(props.job));
 const allowPause = computed(() => canPauseBackfill(props.job));
 const allowResume = computed(() => canResumeBackfill(props.job));
-const showRetryButton = computed(
-  () => allowStart.value && hasRetriableBackfillItems(props.job),
-);
+const showRetryButton = computed(() => shouldOfferRetryBackfill(props.job));
 
 const progressTone = computed(() => {
   if (props.job?.status === "failed") return "danger" as const;

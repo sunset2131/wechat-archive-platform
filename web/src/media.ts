@@ -428,12 +428,6 @@ export function backfillCountBadges(
   return badges;
 }
 
-export function hasRetriableBackfillItems(job: MediaBackfillJob | null | undefined): boolean {
-  if (!job) return false;
-  if (job.status === "failed") return true;
-  const counts = job.status_counts;
-  if (!counts) return false;
-  return Object.entries(counts).some(
-    ([status, count]) => Number(count || 0) > 0 && describeMediaStatus(status).retriable,
-  );
+export function shouldOfferRetryBackfill(job: MediaBackfillJob | null | undefined): boolean {
+  return !!job && canStartBackfill(job);
 }

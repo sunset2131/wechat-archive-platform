@@ -11,10 +11,10 @@ import {
   describeMediaStatus,
   estimateMessageRowHeight,
   formatByteSize,
-  hasRetriableBackfillItems,
   isBackfillActive,
   resolveMessageMedia,
   sanitizeSameOriginMediaUrl,
+  shouldOfferRetryBackfill,
 } from "./media";
 import type { MediaBackfillJob, Message } from "./types";
 
@@ -240,6 +240,7 @@ describe("media backfill helpers", () => {
     expect(canPauseBackfill(running)).toBe(true);
     expect(canResumeBackfill(running)).toBe(false);
     expect(canStartBackfill(running)).toBe(false);
+    expect(shouldOfferRetryBackfill(running)).toBe(false);
     expect(computeBackfillProgress(running)).toEqual({
       processed: 50,
       total: 200,
@@ -252,16 +253,22 @@ describe("media backfill helpers", () => {
     expect(canPauseBackfill(paused)).toBe(false);
     expect(canResumeBackfill(paused)).toBe(true);
     expect(canStartBackfill(paused)).toBe(false);
+    expect(shouldOfferRetryBackfill(paused)).toBe(false);
 
     const completed = job({ status: "completed", processed_messages: 200, total_messages: 200 });
     expect(canStartBackfill(completed)).toBe(true);
-    expect(hasRetriableBackfillItems(completed)).toBe(true);
+    expect(shouldOfferRetryBackfill(completed)).toBe(true);
 
-    const allDone = job({
+    const completedWithoutCounts = job({
       status: "completed",
-      status_counts: { available: 199, too_large: 1 },
+      processed_messages: 0,
+      total_messages: 0,
+      status_counts: {},
     });
-    expect(hasRetriableBackfillItems(allDone)).toBe(false);
+    expect(shouldOfferRetryBackfill(completedWithoutCounts)).toBe(true);
+
+    const pending = job({ status: "pending", status_counts: {} });
+    expect(shouldOfferRetryBackfill(pending)).toBe(false);
 
     const pendingZero = job({ status: "pending", processed_messages: 0, total_messages: 0 });
     expect(computeBackfillProgress(pendingZero)).toMatchObject({ indeterminate: true, percent: 0 });
