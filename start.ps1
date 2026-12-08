@@ -192,7 +192,18 @@ required_packages = (
     'wechat_cli',
     'wechat_mobile_office_archive',
 )
-packages_available = all(find_spec(name) for name in required_packages)
+project_root = Path.cwd().resolve()
+package_specs = {name: find_spec(name) for name in required_packages}
+packages_available = all(package_specs.values())
+for name in ('wechat_cli', 'wechat_mobile_office_archive'):
+    spec = package_specs[name]
+    if spec is None or spec.origin is None:
+        continue
+    origin = Path(spec.origin).resolve()
+    if not origin.is_relative_to(project_root):
+        source_root = origin.parent.parent
+        print(f'stale-source={source_root}')
+
 archive_distribution = next(
     (
         item
@@ -225,7 +236,13 @@ sys.exit(
     not (
         packages_available
         and not stale_cli
-        and source == Path.cwd().resolve()
+        and source == project_root
+        and all(
+            package_specs[name] is not None
+            and package_specs[name].origin is not None
+            and Path(package_specs[name].origin).resolve().is_relative_to(project_root)
+            for name in ('wechat_cli', 'wechat_mobile_office_archive')
+        )
         and launchers_exist
     )
 )
@@ -236,7 +253,74 @@ sys.exit(
         if ($probeOutput -contains 'legacy-cli-installed') {
             Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
         }
+        $staleSources = @(
+            $probeOutput |
+                Where-Object { $_ -like 'stale-source=*' } |
+                ForEach-Object { $_.Substring('stale-source='.Length) }
+        )
+        if ($staleSources.Count -gt 0) {
+            $cleanupLegacyPaths = @'
+import re
+import sys
+import sysconfig
+from pathlib import Path
+
+site_packages = Path(sysconfig.get_path('purelib')).resolve()
+stale_roots = {Path(value).resolve() for value in sys.argv[1:]}
+
+def is_stale_path(value):
+    try:
+        path = Path(value.strip().strip('"')).resolve()
+    except (OSError, ValueError):
+        return False
+    return any(path == root or root in path.parents for root in stale_roots)
+
+easy_install = site_packages / 'easy-install.pth'
+if easy_install.is_file():
+    lines = easy_install.read_text(encoding='utf-8', errors='replace').splitlines()
+    kept = [line for line in lines if not is_stale_path(line)]
+    if kept != lines:
+        easy_install.write_text('\n'.join(kept) + ('\n' if kept else ''), encoding='utf-8')
+
+for egg_link in site_packages.glob('*.egg-link'):
+    try:
+        target = next((line for line in egg_link.read_text(encoding='utf-8', errors='replace').splitlines() if line.strip()), '')
+    except OSError:
+        continue
+    if target and is_stale_path(target):
+        egg_link.unlink()
+
+def contains_stale_root(path):
+    try:
+        text = path.read_text(encoding='utf-8', errors='replace').casefold()
+    except OSError:
+        return False
+    for root in stale_roots:
+        variants = (str(root), str(root).replace('\\', '/'), repr(str(root))[1:-1])
+        if any(variant.casefold() in text for variant in variants):
+            return True
+    return False
+
+for editable_pth in site_packages.glob('__editable__*.pth'):
+    try:
+        imports = re.findall(r'import\s+([A-Za-z_][A-Za-z0-9_]*)', editable_pth.read_text(encoding='utf-8', errors='replace'))
+    except OSError:
+        continue
+    finder_modules = [site_packages / f'{name}.py' for name in imports]
+    if any(finder.is_file() and contains_stale_root(finder) for finder in finder_modules):
+        editable_pth.unlink()
+        for finder in finder_modules:
+            if finder.is_file() and contains_stale_root(finder):
+                finder.unlink()
+'@
+            Invoke-Checked $python (@('-P', '-c', $cleanupLegacyPaths) + $staleSources) '清理旧 Python 源码路径失败'
+        }
         Invoke-Checked $python @('-m', 'pip', 'install', '-e', '.[server,test]') '安装 Python 依赖失败'
+
+        $probeOutput = @(& $python -P -c $pythonProbe)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Python 环境安装后验证失败：$($probeOutput -join ' ')"
+        }
     }
 }
 
