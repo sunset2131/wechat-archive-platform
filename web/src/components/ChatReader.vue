@@ -8,6 +8,7 @@ import {
   watch,
   type ComponentPublicInstance,
 } from "vue";
+import { RouterLink } from "vue-router";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import {
   AlertCircle,
@@ -20,6 +21,7 @@ import {
   Loader2,
   MessageSquare,
   RefreshCw,
+  Regex,
   X,
 } from "lucide-vue-next";
 import { api } from "../api";
@@ -41,9 +43,12 @@ import {
   countActiveMessageFilters,
   createEmptyFilterDraft,
   describeMessageFilters,
+  formatMessageQueryError,
+  getActiveChannelContentRegex,
   hasActiveMessageFilters,
   hasDraftFilterValues,
   normalizeMessageFilters,
+  serializeChannelVisibilityRule,
   serializeMessageFilters,
   type MessageFilterDraft,
   type SenderSuggestion,
@@ -69,6 +74,9 @@ const props = defineProps<{
   channelId: number;
   conversation: Conversation | null;
   timezone?: string;
+  channelContentRegexEnabled?: boolean;
+  channelContentRegex?: string | null;
+  channelVisibilityVersion?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -123,7 +131,23 @@ const activeFilterCount = computed(() => countActiveMessageFilters(appliedFilter
 const activeFilterBadges = computed(() =>
   describeMessageFilters(appliedFilters.value, props.timezone),
 );
+const activeChannelRule = computed(() =>
+  getActiveChannelContentRegex({
+    content_regex_enabled: props.channelContentRegexEnabled,
+    content_regex: props.channelContentRegex,
+  }),
+);
+const channelRuleSignature = computed(() =>
+  serializeChannelVisibilityRule({
+    content_regex_enabled: props.channelContentRegexEnabled,
+    content_regex: props.channelContentRegex,
+    visibility_version: props.channelVisibilityVersion ?? undefined,
+  }),
+);
 const appliedFilterSignature = computed(() => serializeMessageFilters(appliedFilters.value));
+const appliedQuerySignature = computed(
+  () => `${channelRuleSignature.value}|${appliedFilterSignature.value}`,
+);
 const hasDraftOrAppliedFilters = computed(
   () => hasActiveFilters.value || hasDraftFilterValues(filterDraft.value),
 );
@@ -279,17 +303,27 @@ function conversationKey(channelId = props.channelId, conversationId = props.con
   return `${channelId}:${conversationId}`;
 }
 
+function senderScopeKey(
+  channelId = props.channelId,
+  conversationId = props.conversation?.id,
+  ruleSignature = channelRuleSignature.value,
+) {
+  const base = conversationKey(channelId, conversationId);
+  if (!base) return "";
+  return `${base}|${ruleSignature}`;
+}
+
 function resetSenderSuggestionsForScope(nextScopeKey: string) {
   senderSuggestionsScopeKey = nextScopeKey;
   senderSuggestions.value = [];
 }
 
-function recordLoadedSenders(requestKey: string, pageMessages: readonly Message[]) {
-  const currentKey = conversationKey();
-  if (!currentKey || currentKey !== senderSuggestionsScopeKey) return;
+function recordLoadedSenders(requestScopeKey: string, pageMessages: readonly Message[]) {
+  const currentScope = senderScopeKey();
+  if (!currentScope || currentScope !== senderSuggestionsScopeKey) return;
   senderSuggestions.value = accumulateScopedSenderSuggestions({
     currentScopeKey: senderSuggestionsScopeKey,
-    requestScopeKey: requestKey,
+    requestScopeKey,
     existing: senderSuggestions.value,
     incomingMessages: pageMessages,
   });
@@ -321,13 +355,13 @@ function updateBottomIndicator() {
   showScrollBottom.value = distanceFromBottom > BOTTOM_FAB_THRESHOLD_PX;
 }
 
-async function scrollToLatest(token: number) {
+async function scrollToLatest(token: number, querySignature = appliedQuerySignature.value) {
   await nextTick();
-  if (token !== loadToken) return;
+  if (token !== loadToken || appliedQuerySignature.value !== querySignature) return;
   virtualizer.value.scrollToEnd({ behavior: "instant" });
   await nextTick();
   await nextFrame();
-  if (token !== loadToken) return;
+  if (token !== loadToken || appliedQuerySignature.value !== querySignature) return;
   virtualizer.value.scrollToEnd({ behavior: "instant" });
   if (scroller.value) {
     scroller.value.scrollTop = scroller.value.scrollHeight;
@@ -405,7 +439,12 @@ function alignToMountedAnchor(scrollEl: HTMLElement, anchor: ViewportAnchor) {
   }
 }
 
-async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key: string) {
+async function restoreViewportAnchor(
+  anchor: ViewportAnchor,
+  token: number,
+  key: string,
+  querySignature: string,
+) {
   const scrollEl = scroller.value;
   if (!scrollEl) return;
   const newIndex = listRows.value.findIndex(
@@ -417,7 +456,14 @@ async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key:
   userScrolledDuringRestore = false;
   try {
     await nextTick();
-    if (token !== loadToken || conversationKey() !== key || !scroller.value) return;
+    if (
+      token !== loadToken ||
+      conversationKey() !== key ||
+      appliedQuerySignature.value !== querySignature ||
+      !scroller.value
+    ) {
+      return;
+    }
 
     virtualizer.value.getTotalSize();
     const measurement = virtualizer.value.measurementsCache[newIndex];
@@ -430,13 +476,27 @@ async function restoreViewportAnchor(anchor: ViewportAnchor, token: number, key:
     virtualizer.value.scrollToOffset(targetScrollTop, { behavior: "instant" });
 
     await nextTick();
-    if (token !== loadToken || conversationKey() !== key || !scroller.value) return;
+    if (
+      token !== loadToken ||
+      conversationKey() !== key ||
+      appliedQuerySignature.value !== querySignature ||
+      !scroller.value
+    ) {
+      return;
+    }
     if (!userScrolledDuringRestore) {
       alignToMountedAnchor(scrollEl, anchor);
     }
 
     await nextFrame();
-    if (token !== loadToken || conversationKey() !== key || !scroller.value) return;
+    if (
+      token !== loadToken ||
+      conversationKey() !== key ||
+      appliedQuerySignature.value !== querySignature ||
+      !scroller.value
+    ) {
+      return;
+    }
     if (!userScrolledDuringRestore) {
       alignToMountedAnchor(scrollEl, anchor);
     }
@@ -475,6 +535,7 @@ function resetStreamState() {
   if (scroller.value) {
     scroller.value.scrollTop = 0;
   }
+  virtualizer.value.cancelScroll();
   virtualizer.value.scrollToOffset(0, { behavior: "instant" });
   virtualizer.value.measure();
   return loadToken;
@@ -482,9 +543,10 @@ function resetStreamState() {
 
 async function fetchInitialPage() {
   const key = conversationKey();
+  const scopeKey = senderScopeKey();
   const conversationId = props.conversation?.id;
   const token = resetStreamState();
-  const filterSignature = appliedFilterSignature.value;
+  const querySignature = appliedQuerySignature.value;
 
   if (!conversationId) {
     initialLoading.value = false;
@@ -507,27 +569,27 @@ async function fetchInitialPage() {
       controller.signal.aborted ||
       token !== loadToken ||
       conversationKey() !== key ||
-      appliedFilterSignature.value !== filterSignature
+      appliedQuerySignature.value !== querySignature
     ) {
       return;
     }
     messages.value = mergeMessages([], page.messages);
-    recordLoadedSenders(key, page.messages);
+    recordLoadedSenders(scopeKey, page.messages);
     applyPage(page);
     initialLoading.value = false;
-    await scrollToLatest(token);
+    await scrollToLatest(token, querySignature);
     if (
       token !== loadToken ||
       conversationKey() !== key ||
-      appliedFilterSignature.value !== filterSignature
+      appliedQuerySignature.value !== querySignature
     ) {
       return;
     }
     ready.value = true;
   } catch (e) {
     if (controller.signal.aborted || token !== loadToken) return;
-    if (conversationKey() !== key || appliedFilterSignature.value !== filterSignature) return;
-    initialError.value = (e as Error).message;
+    if (conversationKey() !== key || appliedQuerySignature.value !== querySignature) return;
+    initialError.value = formatMessageQueryError(e, "load");
   } finally {
     if (token === loadToken) initialLoading.value = false;
   }
@@ -539,13 +601,19 @@ async function load() {
 
 function resetFiltersAndLoad() {
   closeAllTransientOverlays({ restoreFocus: false });
-  resetSenderSuggestionsForScope(conversationKey());
+  resetSenderSuggestionsForScope(senderScopeKey());
   filterDraft.value = createEmptyFilterDraft();
   appliedDraft.value = createEmptyFilterDraft();
   appliedFilters.value = {};
   filterValidationError.value = "";
   filterOpen.value = false;
   emitFiltersChange();
+  void fetchInitialPage();
+}
+
+function reloadForChannelRuleChange() {
+  closeAllTransientOverlays({ restoreFocus: false });
+  resetSenderSuggestionsForScope(senderScopeKey());
   void fetchInitialPage();
 }
 
@@ -615,9 +683,10 @@ async function loadOlder() {
     return;
   }
   const key = conversationKey();
+  const scopeKey = senderScopeKey();
   const conversationId = props.conversation.id;
   const token = loadToken;
-  const filterSignature = appliedFilterSignature.value;
+  const querySignature = appliedQuerySignature.value;
   historyLoading.value = true;
   historyError.value = "";
   if (!scroller.value) {
@@ -643,7 +712,7 @@ async function loadOlder() {
       token !== loadToken ||
       conversationKey() !== key ||
       props.conversation?.id !== conversationId ||
-      appliedFilterSignature.value !== filterSignature
+      appliedQuerySignature.value !== querySignature
     ) {
       return;
     }
@@ -652,19 +721,19 @@ async function loadOlder() {
     const prevCount = messages.value.length;
     const merged = mergeMessages(messages.value, page.messages);
     messages.value = merged;
-    recordLoadedSenders(key, page.messages);
+    recordLoadedSenders(scopeKey, page.messages);
     applyPage(page);
 
     if (anchor && merged.length > prevCount) {
-      await restoreViewportAnchor(anchor, token, key);
+      await restoreViewportAnchor(anchor, token, key, querySignature);
     } else {
       await nextTick();
       updateBottomIndicator();
     }
   } catch (e) {
     if (controller.signal.aborted || token !== loadToken) return;
-    if (conversationKey() !== key || appliedFilterSignature.value !== filterSignature) return;
-    historyError.value = (e as Error).message;
+    if (conversationKey() !== key || appliedQuerySignature.value !== querySignature) return;
+    historyError.value = formatMessageQueryError(e, "older");
   } finally {
     if (token === loadToken) historyLoading.value = false;
   }
@@ -730,8 +799,15 @@ function toggleMeta(id: number) {
 }
 
 watch(
-  [() => props.channelId, () => props.conversation?.id] as const,
-  resetFiltersAndLoad,
+  [() => props.channelId, () => props.conversation?.id, channelRuleSignature] as const,
+  ([nextChannelId, nextConversationId], prev) => {
+    const scopeChanged = !prev || prev[0] !== nextChannelId || prev[1] !== nextConversationId;
+    if (scopeChanged) {
+      resetFiltersAndLoad();
+      return;
+    }
+    reloadForChannelRuleChange();
+  },
   { immediate: true },
 );
 
@@ -789,7 +865,7 @@ defineExpose({
           :class="filterOpen || hasActiveFilters ? 'md-btn-tonal' : 'md-btn-subtle'"
           :aria-expanded="filterOpen"
           aria-controls="chat-archive-filter-panel"
-          title="按正文、发送者、类型与时间范围在服务端筛选归档消息"
+          title="按正文、正则、发送者、类型与时间范围在服务端筛选归档消息"
           @click="toggleFilterPanel"
         >
           <Filter class="h-3.5 w-3.5" />
@@ -824,6 +900,37 @@ defineExpose({
           <RefreshCw class="h-4 w-4" :class="initialLoading ? 'animate-spin' : ''" />
         </button>
       </div>
+    </div>
+
+    <!-- Active Channel Visibility Rule Notice (coexists with ad-hoc filters) -->
+    <div
+      v-if="activeChannelRule"
+      data-testid="channel-visibility-rule-banner"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-primary-container/50 px-4 py-2 text-[12px] text-on-primary-container sm:px-5"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <Regex class="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span class="shrink-0 font-semibold">已启用通道可见性规则：</span>
+        <code
+          class="max-w-full truncate rounded-full bg-surface-lowest/90 px-2.5 py-0.5 font-mono text-[11px] font-medium text-on-surface shadow-m3-1 sm:max-w-[340px]"
+          :title="activeChannelRule"
+        >
+          {{ activeChannelRule }}
+        </code>
+        <span class="text-[11.5px] opacity-85">
+          {{
+            hasActiveFilters
+              ? "与下方临时筛选取交集（AND），仅进一步缩小可见范围。"
+              : "仅读取时过滤，全白名单消息照常归档；临时筛选将与其取交集。"
+          }}
+        </span>
+      </div>
+      <RouterLink
+        :to="`/channels/${channelId}/edit`"
+        class="shrink-0 text-[11.5px] font-bold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      >
+        调整规则
+      </RouterLink>
     </div>
 
     <!-- Collapsible Server-Side Archive Filter Panel -->
@@ -974,10 +1081,29 @@ defineExpose({
           <AlertCircle class="h-6 w-6" />
         </div>
         <div class="text-[13.5px] font-semibold text-error">消息加载失败：{{ initialError }}</div>
-        <button type="button" class="md-btn-tonal md-btn-sm" @click="load">
-          <RefreshCw class="h-3.5 w-3.5" />
-          重试
-        </button>
+        <div class="flex flex-wrap items-center justify-center gap-2">
+          <button type="button" class="md-btn-tonal md-btn-sm" @click="load">
+            <RefreshCw class="h-3.5 w-3.5" />
+            重试
+          </button>
+          <button
+            v-if="hasActiveFilters && !filterOpen"
+            type="button"
+            class="md-btn-subtle md-btn-sm"
+            @click="filterOpen = true"
+          >
+            <Filter class="h-3.5 w-3.5" />
+            修改筛选条件
+          </button>
+          <button
+            v-if="hasActiveFilters"
+            type="button"
+            class="md-btn-text md-btn-sm"
+            @click="clearArchiveFilters(false)"
+          >
+            清除筛选
+          </button>
+        </div>
       </div>
 
       <!-- No Conversation Selected -->
@@ -1003,10 +1129,21 @@ defineExpose({
           <MessageSquare class="h-6 w-6" />
         </div>
         <div class="md-title-sm text-on-surface">
-          {{ hasActiveFilters ? "当前筛选条件下没有匹配的归档消息" : "该会话暂无归档消息" }}
+          {{
+            hasActiveFilters && activeChannelRule
+              ? "当前通道规则与临时筛选下没有匹配的归档消息"
+              : hasActiveFilters
+                ? "当前筛选条件下没有匹配的归档消息"
+                : activeChannelRule
+                  ? "该会话暂无匹配通道可见性规则的归档消息"
+                  : "该会话暂无归档消息"
+          }}
         </div>
         <p v-if="hasActiveFilters" class="md-body-sm max-w-sm text-on-surface-variant">
-          可放宽正文关键词、发送者用户名、消息类型或时间范围后重试。
+          可放宽正文关键词、临时正则、发送者用户名、消息类型或时间范围后重试{{ activeChannelRule ? "（结果仍受当前已启用通道规则限制）" : "" }}。
+        </p>
+        <p v-else-if="activeChannelRule" class="md-body-sm max-w-sm text-on-surface-variant">
+          所有白名单消息仍照常归档入库；如需查看未匹配该规则的历史消息，可在通道配置中调整或关闭可见性规则。
         </p>
         <div v-if="hasActiveFilters" class="flex flex-wrap items-center justify-center gap-2">
           <button

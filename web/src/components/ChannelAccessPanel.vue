@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AlertTriangle, Database, Globe2, Info, Server, Terminal } from "lucide-vue-next";
+import { AlertTriangle, Database, Globe2, Info, Regex, Server, Terminal } from "lucide-vue-next";
 import type { Channel } from "../types";
+import { getActiveChannelContentRegex } from "../messageFilters";
 import {
   accessScopeLabel,
   buildApiExamples,
@@ -45,6 +46,7 @@ const activeExamples = computed(() =>
   activeEndpoint.value ? buildApiExamples(activeEndpoint.value) : null,
 );
 const dbExample = computed(() => buildPostgresExample(props.channel.db_access));
+const activeChannelRule = computed(() => getActiveChannelContentRegex(props.channel));
 </script>
 
 <template>
@@ -60,6 +62,26 @@ const dbExample = computed(() => buildPostgresExample(props.channel.db_access));
     </div>
 
     <template v-else>
+      <!-- Active Channel Visibility Rule Callout -->
+      <div
+        v-if="activeChannelRule"
+        data-testid="access-channel-rule-banner"
+        class="flex items-start gap-3 rounded-[20px] border border-primary/15 bg-primary-container/50 px-4 py-3.5 text-[12.5px] text-on-primary-container"
+      >
+        <Regex class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+        <div class="min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold">当前通道已启用消息可见性规则</span>
+            <code class="max-w-full break-all rounded-full bg-surface-lowest/90 px-2.5 py-0.5 font-mono text-[11.5px] font-medium text-on-surface shadow-m3-1">
+              {{ activeChannelRule }}
+            </code>
+          </div>
+          <p class="text-[12px] leading-relaxed opacity-90">
+            主端口共享 API、独立端口 API、Reader API、媒体读取与 PostgreSQL 只读视图（<code class="font-mono">v_messages</code> / <code class="font-mono">v_message_media</code>）均自动应用该规则；请求级 <code class="font-mono">content_regex</code> 仅在允许范围内继续按 AND 取交集。
+          </p>
+        </div>
+      </div>
+
       <!-- Topology Cards -->
       <div class="grid gap-4 lg:grid-cols-2">
         <!-- Main Shared Port Card -->

@@ -17,6 +17,7 @@ import {
   Pause,
   Pencil,
   RefreshCw,
+  Regex,
   Search,
   ShieldCheck,
   X,
@@ -40,6 +41,8 @@ import {
   cloneFilterDraft,
   createEmptyFilterDraft,
   filterChannelSources,
+  getActiveChannelContentRegex,
+  hasSavedInactiveChannelContentRegex,
   type MessageFilterDraft,
 } from "../messageFilters";
 import {
@@ -181,6 +184,10 @@ const nextRun = computed(() =>
     : null,
 );
 const accessWarning = computed(() => (channel.value ? accessNeedsAttention(channel.value) : false));
+const activeChannelRegex = computed(() => getActiveChannelContentRegex(channel.value));
+const savedInactiveChannelRegex = computed(() =>
+  hasSavedInactiveChannelContentRegex(channel.value),
+);
 const mainEndpoint = computed(() =>
   channel.value
     ? resolveMainEndpoint(
@@ -944,6 +951,14 @@ onUnmounted(() => {
                   >
                     已暂停
                   </span>
+                  <span
+                    v-if="activeChannelRegex"
+                    class="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full bg-primary-container px-2 py-0.5 text-[10.5px] font-semibold text-on-primary-container"
+                    :title="`已启用通道可见性规则：${activeChannelRegex}`"
+                  >
+                    <Regex class="h-3 w-3 shrink-0" />
+                    <span class="truncate">可见性规则生效中</span>
+                  </span>
                 </div>
               </div>
             </div>
@@ -1301,6 +1316,9 @@ onUnmounted(() => {
             :channel-id="channel.id"
             :conversation="selected"
             :timezone="channel.timezone"
+            :channel-content-regex-enabled="Boolean(channel.content_regex_enabled)"
+            :channel-content-regex="channel.content_regex ?? null"
+            :channel-visibility-version="channel.visibility_version ?? null"
             @filters-change="onReaderFiltersChange"
             @open-export="openExportModal"
           />
@@ -1363,6 +1381,42 @@ onUnmounted(() => {
                     {{ timeZone }}
                   </div>
                 </div>
+              </div>
+              <div class="border-t border-outline-variant/45 pt-3">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-medium text-on-surface-variant">消息可见性规则</span>
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    :class="
+                      activeChannelRegex
+                        ? 'bg-primary-container text-on-primary-container'
+                        : savedInactiveChannelRegex
+                          ? 'bg-secondary-container text-on-secondary-container'
+                          : 'bg-surface-container text-on-surface-variant'
+                    "
+                  >
+                    {{
+                      activeChannelRegex
+                        ? "已启用"
+                        : savedInactiveChannelRegex
+                          ? "已保存未启用"
+                          : "未启用"
+                    }}
+                  </span>
+                </div>
+                <code
+                  v-if="activeChannelRegex || savedInactiveChannelRegex"
+                  class="mt-1.5 block break-all rounded-[10px] bg-surface-container px-2.5 py-1.5 font-mono text-[11px] text-on-surface"
+                >
+                  {{ channel.content_regex }}
+                </code>
+                <p class="mt-1 text-[11px] text-on-surface-variant">
+                  {{
+                    activeChannelRegex
+                      ? "仅读取与导出时过滤，全白名单消息照常归档。"
+                      : "当前展示全部白名单归档消息。"
+                  }}
+                </p>
               </div>
             </div>
 

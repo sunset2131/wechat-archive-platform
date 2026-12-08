@@ -4,19 +4,27 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import Depends, HTTPException
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from ..db.models import Message
 
 
 class MessageFilters(BaseModel):
+    content_regex: str | None = Field(default=None, max_length=512)
     q: str | None = Field(default=None, max_length=200)
     sender_username: str | None = Field(default=None, max_length=255)
     base_type: int | None = Field(default=None, ge=0, le=2**31 - 1)
     start_time: AwareDatetime | None = None
     end_time: AwareDatetime | None = None
 
-    @field_validator("q", "sender_username")
+    @field_validator("q", "sender_username", "content_regex")
     @classmethod
     def reject_null_bytes(cls, value: str | None) -> str | None:
         if value is not None and "\0" in value:
@@ -42,6 +50,8 @@ class MessageFilters(BaseModel):
 
     def conditions(self):
         conditions = []
+        if self.content_regex:
+            conditions.append(Message.content_text.op("~*")(self.content_regex))
         if self.q and self.q.strip():
             escaped = self.q.strip().replace("/", "//").replace("%", "/%").replace("_", "/_")
             conditions.append(Message.content_text.ilike(f"%{escaped}%", escape="/"))
@@ -57,6 +67,7 @@ class MessageFilters(BaseModel):
 
 
 def query_filters(
+    content_regex: str | None = None,
     q: str | None = None,
     sender_username: str | None = None,
     base_type: str | None = None,
@@ -65,6 +76,7 @@ def query_filters(
 ) -> MessageFilters:
     try:
         return MessageFilters(
+            content_regex=content_regex,
             q=q,
             sender_username=sender_username,
             base_type=base_type,
@@ -74,7 +86,7 @@ def query_filters(
     except ValidationError as exc:
         raise HTTPException(
             status_code=422,
-            detail="筛选参数无效，请核对关键词长度、消息类型和带时区的起止时间",
+            detail="筛选参数无效，请核对关键词、正则表达式长度、消息类型和带时区的起止时间",
         ) from exc
 
 

@@ -28,7 +28,8 @@ export interface Channel {
   weekdays: number[]; timezone: string; next_run_at: string | null; last_run_at: string | null;
   last_status: string | null; last_error: string | null; last_seen: number; last_inserted: number;
   consecutive_failures: number; api_port: number | null; api_status: string; api_error: string | null;
-  share_main_port: boolean; whitelist_version: number; source_count: number;
+  share_main_port: boolean; whitelist_version: number; visibility_version?: number; source_count: number;
+  content_regex_enabled?: boolean; content_regex?: string | null;
   api_access: ChannelApiAccess | null; db_access: ChannelDbAccess | null;
   api_token?: string; db_role?: string; db_password?: string;
 }
@@ -83,6 +84,7 @@ export interface MessagePage {
 
 export interface MessageFilterParams {
   q?: string;
+  content_regex?: string;
   sender_username?: string;
   base_type?: number;
   start_time?: string;

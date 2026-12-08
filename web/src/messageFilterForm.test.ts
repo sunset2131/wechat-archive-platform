@@ -50,6 +50,7 @@ describe("MessageFilterForm sender candidate entry", () => {
     const html = await renderFilterForm({
       modelValue: {
         q: "工单",
+        content_regex: "(告警|工单)[[:digit:]]+",
         sender_username: "wxid_alice",
         base_type: "1",
         start_time: "2026-12-06T09:00",
@@ -63,6 +64,9 @@ describe("MessageFilterForm sender candidate entry", () => {
     });
 
     expect(html).toContain('id="chat-archive-filter-sender"');
+    expect(html).toContain('id="chat-archive-filter-content-regex"');
+    expect(html).toContain('value="(告警|工单)[[:digit:]]+"');
+    expect(html).toContain('aria-label="清除正则筛选条件"');
     expect(html).toContain('value="wxid_alice"');
     expect(html).toContain('role="combobox"');
     expect(html).toContain('aria-expanded="false"');
@@ -74,6 +78,57 @@ describe("MessageFilterForm sender candidate entry", () => {
     expect(html).not.toContain("当前为手动输入");
     expect(html).not.toContain("<datalist");
     expect(html).toContain('value="工单"');
+  });
+
+  it("renders live validation alert for >512 chars or NUL in content_regex while accepting PostgreSQL syntax", async () => {
+    const validPgHtml = await renderFilterForm({
+      modelValue: {
+        ...createEmptyFilterDraft(),
+        content_regex: "\\m[[:digit:]]+\\M",
+      },
+      idPrefix: "pg-filter",
+    });
+    expect(validPgHtml).toContain('id="pg-filter-content-regex"');
+    expect(validPgHtml).not.toContain('aria-invalid="true"');
+    expect(validPgHtml).not.toContain('role="alert"');
+
+    const overLimitHtml = await renderFilterForm({
+      modelValue: {
+        ...createEmptyFilterDraft(),
+        content_regex: "a".repeat(513),
+      },
+      idPrefix: "over-filter",
+    });
+    expect(overLimitHtml).toContain('aria-invalid="true"');
+    expect(overLimitHtml).toContain('role="alert"');
+    expect(overLimitHtml).toContain("513 / 512");
+
+    // Non-BMP emoji boundary: 512 code points (1024 UTF-16 units) is valid and has no HTML maxlength truncation
+    const emoji512Html = await renderFilterForm({
+      modelValue: {
+        ...createEmptyFilterDraft(),
+        content_regex: "😀".repeat(512),
+      },
+      idPrefix: "emoji-512",
+    });
+    expect(emoji512Html).toContain("512 / 512");
+    expect(emoji512Html).not.toContain("1024 / 512");
+    expect(emoji512Html).not.toContain('aria-invalid="true"');
+    expect(emoji512Html).not.toContain('role="alert"');
+    expect(emoji512Html).not.toMatch(/maxlength=/i);
+
+    const emoji513Html = await renderFilterForm({
+      modelValue: {
+        ...createEmptyFilterDraft(),
+        content_regex: "😀".repeat(513),
+      },
+      idPrefix: "emoji-513",
+    });
+    expect(emoji513Html).toContain("513 / 512");
+    expect(emoji513Html).not.toContain("1026");
+    expect(emoji513Html).toContain('aria-invalid="true"');
+    expect(emoji513Html).toContain('role="alert"');
+    expect(emoji513Html).toContain("当前 513 个");
   });
 
   it("skips IME composition key events so Enter and Arrow keys do not hijack or overwrite the sender draft", () => {

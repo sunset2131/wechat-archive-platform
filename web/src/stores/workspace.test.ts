@@ -34,6 +34,8 @@ function makeChannel(id: number, name: string, overrides: Partial<Channel> = {})
     share_main_port: true,
     whitelist_version: 1,
     source_count: 3,
+    content_regex_enabled: false,
+    content_regex: null,
     api_access: null,
     db_access: null,
     ...overrides,

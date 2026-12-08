@@ -157,6 +157,8 @@ describe("copyable examples", () => {
       expect(examples.filteredPowershell).toContain("$env:WECHAT_ARCHIVE_CHANNEL_TOKEN");
       expect(examples.filteredPowershell).not.toMatch(/wac_[0-9a-f]{16,}/);
       expect(examples.filteredPowershell).toContain("对账_100%");
+      expect(examples.filteredPowershell).toContain("content_regex");
+      expect(examples.filteredPowershell).toContain("(告警|对账).*[0-9]+");
       expect(examples.filteredPowershell).toContain("sender_username");
       expect(examples.filteredPowershell).toContain("base_type");
       expect(examples.filteredPowershell).toContain("2026-12-01T00:00:00+08:00");
@@ -171,6 +173,7 @@ describe("copyable examples", () => {
       expect(examples.filteredCurl).toContain("$WECHAT_ARCHIVE_CHANNEL_TOKEN");
       expect(examples.filteredCurl).toContain("curl -sSG");
       expect(examples.filteredCurl).toContain('--data-urlencode "q=对账_100%"');
+      expect(examples.filteredCurl).toContain('--data-urlencode "content_regex=(告警|对账).*[0-9]+"');
       expect(examples.filteredCurl).toContain('--data-urlencode "start_time=2026-12-01T00:00:00+08:00"');
       expect(examples.filteredCurl).toContain('--data-urlencode "end_time=2026-12-07T00:00:00+08:00"');
       expect(examples.filteredCurl).toContain('--data-urlencode "before_id=<NEXT_BEFORE_ID>"');
@@ -178,6 +181,7 @@ describe("copyable examples", () => {
       // Next page curl block retains all filter parameters alongside the cursor pair
       const curlNextPage = examples.filteredCurl.split("has_more")[1] ?? "";
       expect(curlNextPage).toContain('--data-urlencode "q=对账_100%"');
+      expect(curlNextPage).toContain('--data-urlencode "content_regex=(告警|对账).*[0-9]+"');
       expect(curlNextPage).toContain('--data-urlencode "sender_username=wxid_example"');
       expect(curlNextPage).toContain('--data-urlencode "base_type=1"');
       expect(curlNextPage).toContain('--data-urlencode "start_time=2026-12-01T00:00:00+08:00"');
@@ -199,6 +203,7 @@ describe("copyable examples", () => {
     expect(reader.powershell).toContain("/channels");
     expect(reader.powershell).toContain("/sources?channel_id=$channelId");
     expect(reader.powershell).toContain('channel_id      = "$channelId"');
+    expect(reader.powershell).toContain('content_regex   = "(告警|对账).*[0-9]+"');
     expect(reader.powershell).toContain("2026-12-01T00:00:00+08:00");
     expect(reader.powershell).toContain("[uri]::EscapeDataString");
     expect(reader.powershell).toContain(
@@ -213,10 +218,12 @@ describe("copyable examples", () => {
     expect(reader.curl).toContain('"$BASE/messages"');
     expect(reader.curl).toContain('--data-urlencode "channel_id=<CHANNEL_ID>"');
     expect(reader.curl).toContain('--data-urlencode "q=对账_100%"');
+    expect(reader.curl).toContain('--data-urlencode "content_regex=(告警|对账).*[0-9]+"');
     expect(reader.curl).toContain('--data-urlencode "start_time=2026-12-01T00:00:00+08:00"');
     const curlNextPage = reader.curl.split("has_more")[1] ?? "";
     expect(curlNextPage).toContain('--data-urlencode "channel_id=<CHANNEL_ID>"');
     expect(curlNextPage).toContain('--data-urlencode "q=对账_100%"');
+    expect(curlNextPage).toContain('--data-urlencode "content_regex=(告警|对账).*[0-9]+"');
     expect(curlNextPage).toContain('--data-urlencode "before_id=<NEXT_BEFORE_ID>"');
     expect(curlNextPage).toContain('--data-urlencode "before_time=<NEXT_BEFORE_TIME>"');
   });
@@ -225,6 +232,7 @@ describe("copyable examples", () => {
     const names = MESSAGE_QUERY_PARAMS.map((item) => item.name);
     expect(names).toEqual([
       "q",
+      "content_regex",
       "sender_username",
       "base_type",
       "start_time",
@@ -232,7 +240,14 @@ describe("copyable examples", () => {
       "limit",
       "before_id / before_time",
     ]);
+    const regexDoc = MESSAGE_QUERY_PARAMS.find((item) => item.name === "content_regex");
+    expect(regexDoc?.description).toContain("422");
+    expect(regexDoc?.description).toContain("504");
+    expect(regexDoc?.description).toContain("URL 编码");
     expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("AND");
+    expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("content_regex");
+    expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("422");
+    expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("504");
     expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("next_before_id");
     expect(MESSAGE_FILTER_RULES_SUMMARY).toContain("next_before_time");
   });
@@ -254,6 +269,7 @@ describe("copyable examples", () => {
     expect(example).toContain("channel_12.v_messages");
     expect(example).toContain("wa_test_channel_12");
     expect(example).toContain("ARCHIVE_READONLY_DATABASE_URL");
+    expect(example).toContain("statement_timeout");
     expect(example).not.toMatch(/password\s*=/i);
   });
 });

@@ -365,7 +365,7 @@ Pop-Location
 > **关于媒体 URL 的重要说明**
 > - 只有**支持的入口**（主端口 `/api/channel/v1/messages`、独立端口 `/v1/messages`、管理端 `/api/v1/channels/{id}/messages`）会在每条图片消息的 `media[]` 中返回实际可下载的 `url`（以及原图对应的 `thumbnail_url`）。`/api/v1/reader/messages` 不填充媒体下载 URL。
 > - 通道消息接口返回的 `media[].url` 是**以根目录 `/` 起始的绝对路径**（主端口如 `/api/channel/v1/media/42`，独立端口如 `/v1/media/42`）。客户端必须将其**按服务 origin（协议 + 主机 + 端口）解析**，不要直接拼在 `/api/channel/v1` 或 `/v1` 后面（否则会出现重复前缀），下载时需附带同一个 `X-Channel-Token`。
-> - 仅当图片在磁盘上存在且状态对应有效资产时 `media[].url` 才非 `null`；响应带 `ETag`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, max-age=3600`，支持通过 `If-None-Match` 命中 `304 Not Modified`。
+> - 仅当图片在磁盘上存在且状态对应有效资产时 `media[].url` 才非 `null`；响应带 `ETag`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-cache, must-revalidate`，支持通过 `If-None-Match` 命中 `304 Not Modified`。每次复核授权可防止已变更的通道规则继续通过缓存访问旧图片。
 
 ### 1. 主端口通道只读 API（`/api/channel/v1`，推荐）
 
@@ -377,6 +377,29 @@ Pop-Location
 - `GET /api/channel/v1/sources`：直接返回白名单会话数组 `[{"conversation_id": 42, "last_known_name": "工单联调群", "username": "12345678901@chatroom"}]`。`username` 是微信原始会话标识。
 - `GET /api/channel/v1/messages?conversation_id=<id>&limit=50[&before_id=<id>&before_time=<iso8601>]`：`limit` 范围 `1..200`，使用 `(create_time, id)` 复合游标向前翻页，返回 `messages`、`has_more`、`next_before_id`、`next_before_time`。每条消息带 `source_db`（相对库路径）、`local_id`（源库整数 ID）和 `server_id`（字符串或 `null`）。
 - `GET /api/channel/v1/media/{media_id}`：鉴权下载白名单内消息的已归档图片（使用上一接口返回的 `media[].url`）
+
+消息接口可追加 `content_regex` 临时筛选。它使用 PostgreSQL 不区分大小写的正则语法，最长 512 个 Unicode 字符，并与 `q`、`sender_username`、`base_type`、`start_time`、`end_time` 和通道规则按 AND 组合。`start_time` 为含边界，`end_time` 为不含边界。非法语法返回 HTTP 422，查询超过 2 秒返回 HTTP 504。参数值必须按 URL 规则编码。
+
+```powershell
+# 例如只取正文含工单号的消息，并保持同一筛选条件翻页
+$pattern = [uri]::EscapeDataString('工单-[0-9]{4,}')
+$page = Invoke-RestMethod `
+  "$base/messages?conversation_id=$conversationId&limit=50&content_regex=$pattern" `
+  -Headers $headers
+```
+
+通道编辑页可另存一条可选的「消息可见性规则」。关闭时仅保存规则供后续使用，不影响结果。开启后，网页阅读器、HTTP API、导出、媒体下载和该通道 PostgreSQL 只读视图仅显示匹配 `content_text` 的消息。它不会改变采集范围，所有白名单消息仍会归档。关闭规则后历史消息无需重新抓取即可恢复可见。请求级 `content_regex` 只能进一步缩小该通道可见范围，不能绕过通道规则。
+
+每通道 PostgreSQL 只读视图使用与 HTTP 接口相同的规则。对直接 SQL 查询，可在每个连接或事务执行前设置语句超时，限制复杂正则的最长运行时间：
+
+```sql
+SET statement_timeout = '2s';
+SELECT message_id, create_time, content_text
+FROM channel_1.v_messages
+WHERE content_text ~* '工单-[0-9]{4,}'
+ORDER BY create_time DESC
+LIMIT 50;
+```
 
 #### 工单服务沿用旧 CLI 去重键
 

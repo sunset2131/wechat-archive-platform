@@ -17,8 +17,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..archive.media import resolve_asset_path
-from ..db.models import AdminUser, Channel, ChannelSource, Conversation, MediaAsset, Message, MessageMedia
+from ..db.models import (
+    AdminUser,
+    Channel,
+    ChannelSource,
+    Conversation,
+    MediaAsset,
+    Message,
+    MessageMedia,
+)
 from ..db.session import get_db
+from ..services.message_visibility import channel_message_condition, prepare_regex_query
 from .message_filters import MessageFilters
 from .security import require_admin
 
@@ -76,7 +85,8 @@ class BoundedText:
 
 
 def _scope(db: Session, channel_id: int, request: ExportRequest):
-    version = db.scalar(select(Channel.whitelist_version).where(Channel.id == channel_id))
+    prepare_regex_query(db, request.content_regex, channel_id=channel_id)
+    version = db.execute(select(Channel.whitelist_version, Channel.visibility_version).where(Channel.id == channel_id)).one_or_none()
     if version is None:
         raise HTTPException(404, "未找到通道")
     selected = set(request.conversation_ids)
@@ -99,9 +109,11 @@ def _scope(db: Session, channel_id: int, request: ExportRequest):
             & (ChannelSource.conversation_id == Message.conversation_id)
         ))
         .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(Channel, Channel.id == ChannelSource.channel_id)
         .where(
             ChannelSource.channel_id == channel_id,
             Message.conversation_id.in_(selected),
+            channel_message_condition(),
             *request.conditions(),
         )
     )
@@ -317,7 +329,7 @@ def download_export(
 
         current_version, _ = _scope(db, channel_id, request)
         if version != current_version:
-            raise HTTPException(409, "通道白名单已变化，请重新选择导出范围")
+            raise HTTPException(409, "通道白名单或正则规则已变化，请重新选择导出范围")
         if db.scalar(select(AdminUser.session_version).where(AdminUser.id == admin_id)) != session_version:
             raise HTTPException(401, "登录状态已变化，请重新登录")
         db.commit()

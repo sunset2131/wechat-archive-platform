@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import Channel, ChannelSource, Conversation, MediaAsset, Message, MessageMedia
+from ..archive.media import message_media_payloads, resolve_asset_path
+from ..db.models import (
+    Channel,
+    ChannelSource,
+    Conversation,
+    MediaAsset,
+    Message,
+    MessageMedia,
+)
 from ..db.session import get_db
 from ..security import hash_token
-from ..archive.media import message_media_payloads, resolve_asset_path
-from .schemas import MessageOut
+from ..services.message_visibility import channel_message_condition, prepare_regex_query
 from .message_filters import ArchiveFilters
+from .schemas import MessageOut
 
 router = APIRouter(prefix="/api/channel/v1")
 
@@ -117,6 +124,7 @@ def messages(
     channel: Channel = Depends(channel_from_token),
     db: Session = Depends(get_db),
 ):
+    prepare_regex_query(db, filters.content_regex, channel_id=channel.id)
     token_hash = hash_token(request.headers.get("x-channel-token", ""))
     if before_time is not None and before_time.tzinfo is None:
         raise HTTPException(status_code=400, detail="before_time must include a timezone")
@@ -134,6 +142,7 @@ def messages(
                 Channel.api_token_hash == token_hash,
                 Channel.share_main_port.is_(True),
                 ChannelSource.channel_id == channel.id,
+                channel_message_condition(),
                 Message.id == before_id,
                 Message.conversation_id == conversation_id,
             )
@@ -155,6 +164,7 @@ def messages(
             Channel.api_token_hash == token_hash,
             Channel.share_main_port.is_(True),
             ChannelSource.channel_id == channel.id,
+            channel_message_condition(),
             Message.conversation_id == conversation_id,
             *filters.conditions(),
         )
@@ -191,6 +201,7 @@ def channel_media(
     channel: Channel = Depends(channel_from_token),
     db: Session = Depends(get_db),
 ):
+    prepare_regex_query(db, channel_id=channel.id)
     token_hash = hash_token(request.headers.get("x-channel-token", ""))
     asset = db.execute(
         select(MediaAsset)
@@ -207,6 +218,7 @@ def channel_media(
             Channel.api_token_hash == token_hash,
             Channel.share_main_port.is_(True),
             ChannelSource.channel_id == channel.id,
+            channel_message_condition(),
             MessageMedia.id == media_id,
         )
         .distinct()
@@ -220,7 +232,7 @@ def channel_media(
     headers = {
         "ETag": etag,
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-cache, must-revalidate",
     }
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)

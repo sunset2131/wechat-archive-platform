@@ -14,6 +14,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..archive.media import message_media_payloads, resolve_asset_path
+from ..archive.metadata import sync_metadata
+from ..archive.service import discover_account_paths, snapshot_metadata_sources
+from ..collector.snapshot import Snapshotter
 from ..config import get_settings, validate_admin_password
 from ..db.models import (
     Account,
@@ -26,25 +30,33 @@ from ..db.models import (
     ChannelSource,
     Contact,
     Conversation,
-    Message,
-    MessageMedia,
     MediaAsset,
     MediaBackfill,
     MediaWarmupJob,
+    Message,
+    MessageMedia,
     NotificationSettings,
     RunLog,
 )
 from ..db.session import get_db
-from ..security import encrypt_secret, generate_token, hash_password, hash_token, verify_password
-from ..collector.snapshot import Snapshotter
-from ..archive.metadata import sync_metadata
-from ..archive.service import discover_account_paths, snapshot_metadata_sources
+from ..security import (
+    encrypt_secret,
+    generate_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
 from ..services.channel_db import (
     channel_db_lock,
     create_channel_db,
     drop_channel_db,
     pause_channel_db_access,
     rotate_channel_db,
+)
+from ..services.message_visibility import (
+    channel_message_condition,
+    prepare_regex_query,
+    validate_channel_regex,
 )
 from ..services.snapshot_policy import (
     allow_partial_snapshot,
@@ -69,17 +81,17 @@ from .schemas import (
     ContactOut,
     ConversationOut,
     LoginIn,
-    MessageOut,
-    NotificationSettingsIn,
-    NotificationSettingsOut,
-    SnapshotPolicyIn,
-    SnapshotPolicyOut,
-    RunLogOut,
-    MediaBackfillOut,
     MediaBackfillIn,
+    MediaBackfillOut,
     MediaWarmupJobOut,
     MediaWarmupPlanOut,
     MediaWarmupStartIn,
+    MessageOut,
+    NotificationSettingsIn,
+    NotificationSettingsOut,
+    RunLogOut,
+    SnapshotPolicyIn,
+    SnapshotPolicyOut,
 )
 from .security import (
     authenticate,
@@ -91,7 +103,6 @@ from .security import (
     set_session_cookies,
     validate_origin,
 )
-from ..archive.media import message_media_payloads, resolve_asset_path
 
 router = APIRouter(prefix="/api/v1")
 
@@ -138,7 +149,9 @@ def _resolve_cursor(
                 (ChannelSource.conversation_id == Message.conversation_id)
                 & (ChannelSource.account_id == Message.account_id),
             )
+            .join(Channel, Channel.id == ChannelSource.channel_id)
             .where(
+                channel_message_condition(),
                 Message.id == before_id,
                 Message.conversation_id == conversation_id,
                 ChannelSource.channel_id == channel_id,
@@ -435,6 +448,7 @@ def create_channel(
     account = db.get(Account, payload.account_id)
     if account is None:
         raise HTTPException(status_code=400, detail="account not found")
+    validate_channel_regex(db, payload.content_regex_enabled, payload.content_regex)
     token = generate_token("wac")
     dedicated_port = payload.api_port
     share_main_port = payload.share_main_port
@@ -449,6 +463,8 @@ def create_channel(
         name=payload.name,
         slug=_unique_slug(db, payload.slug or payload.name),
         description=payload.description,
+        content_regex_enabled=payload.content_regex_enabled,
+        content_regex=payload.content_regex,
         account_id=account.id,
         enabled=payload.enabled,
         interval_minutes=payload.interval_minutes,
@@ -522,13 +538,20 @@ def update_channel(
     admin: AdminUser = Depends(require_admin),
 ):
     with channel_db_lock(db, channel_id) as db:
-        if db.get(Channel, channel_id) is None:
+        existing = db.get(Channel, channel_id)
+        if existing is None:
             raise HTTPException(status_code=404, detail="channel not found")
         data = payload.model_dump(exclude_unset=True)
+        rule_enabled = data.get("content_regex_enabled", existing.content_regex_enabled)
+        rule = data.get("content_regex", existing.content_regex)
+        validate_channel_regex(db, rule_enabled, rule)
+        visibility_changed = (rule_enabled, rule) != (existing.content_regex_enabled, existing.content_regex)
         conversation_ids = data.pop("conversation_ids", None)
-        access = pause_channel_db_access(db, channel_id) if conversation_ids is not None else nullcontext()
+        access = pause_channel_db_access(db, channel_id) if conversation_ids is not None or visibility_changed else nullcontext()
         with access:
             channel = db.get(Channel, channel_id, populate_existing=True, with_for_update=True)
+            if visibility_changed:
+                channel.visibility_version += 1
             requested_port = data.pop("api_port", "__missing__")
             auto_port = bool(data.pop("api_auto_port", False))
             share_changed = "share_main_port" in data
@@ -689,28 +712,55 @@ def channel_sources(channel_id: int, db: Session = Depends(get_db), _=Depends(cu
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    prepare_regex_query(db, channel_id=channel_id)
+    visible = (
+        select(
+            Message.conversation_id,
+            func.count().over(partition_by=Message.conversation_id).label("visible_count"),
+            Message.create_time,
+            Message.content_text,
+            func.row_number().over(
+                partition_by=Message.conversation_id,
+                order_by=(Message.create_time.desc(), Message.id.desc()),
+            ).label("position"),
+        )
+        .join(ChannelSource, (ChannelSource.conversation_id == Message.conversation_id)
+              & (ChannelSource.account_id == Message.account_id))
+        .join(Channel, Channel.id == ChannelSource.channel_id)
+        .where(ChannelSource.channel_id == channel_id, channel_message_condition())
+        .subquery()
+    )
+    # Read the policy and its summaries from the same statement snapshot.
     rows = db.execute(
-        select(ChannelSource, Conversation)
+        select(
+            ChannelSource, Conversation, Channel.content_regex_enabled,
+            visible.c.visible_count, visible.c.create_time, visible.c.content_text,
+        )
         .join(Conversation, Conversation.id == ChannelSource.conversation_id)
+        .join(Channel, Channel.id == ChannelSource.channel_id)
+        .outerjoin(
+            visible,
+            (visible.c.conversation_id == Conversation.id) & (visible.c.position == 1),
+        )
         .where(ChannelSource.channel_id == channel_id)
         .order_by(Conversation.display_name)
     ).all()
     result = []
-    for source, conversation in rows:
-        count = db.scalar(
-            select(func.count())
-            .select_from(Message)
-            .where(Message.conversation_id == conversation.id)
-        )
-        result.append(
-            {
-                **ConversationOut.model_validate(conversation).model_dump(),
-                "conversation_id": conversation.id,
-                "channel_id": channel_id,
-                "archived_count": int(count or 0),
-                "last_known_name": source.last_known_name,
-            }
-        )
+    for source, conversation, regex_enabled, count, latest_at, preview in rows:
+        details = ConversationOut.model_validate(conversation).model_dump()
+        if regex_enabled:
+            details.update(
+                last_message_at=latest_at,
+                last_message_preview=preview[:200] if preview else "",
+                unread_count=0,
+            )
+        result.append({
+            **details,
+            "conversation_id": conversation.id,
+            "channel_id": channel_id,
+            "archived_count": int(count or 0),
+            "last_known_name": source.last_known_name,
+        })
     return result
 
 
@@ -728,6 +778,7 @@ def channel_messages(
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    prepare_regex_query(db, filters.content_regex, channel_id=channel_id)
     limit = max(1, min(limit, 200))
     before_id, before_time = _resolve_cursor(
         db, before_id, before_time, conversation_id, channel_id
@@ -739,9 +790,11 @@ def channel_messages(
             (ChannelSource.conversation_id == Message.conversation_id)
             & (ChannelSource.account_id == Message.account_id),
         )
+        .join(Channel, Channel.id == ChannelSource.channel_id)
         .where(
             ChannelSource.channel_id == channel_id,
             Message.conversation_id == conversation_id,
+            channel_message_condition(),
             *filters.conditions(),
         )
     )
@@ -778,6 +831,7 @@ def channel_media(
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
+    prepare_regex_query(db, channel_id=channel_id)
     row = db.execute(
         select(MediaAsset)
         .join(MessageMedia, MessageMedia.asset_id == MediaAsset.id)
@@ -787,7 +841,8 @@ def channel_media(
             (ChannelSource.conversation_id == Message.conversation_id)
             & (ChannelSource.account_id == Message.account_id),
         )
-        .where(ChannelSource.channel_id == channel_id, MessageMedia.id == media_id)
+        .join(Channel, Channel.id == ChannelSource.channel_id)
+        .where(ChannelSource.channel_id == channel_id, MessageMedia.id == media_id, channel_message_condition())
     ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="media not found")
@@ -798,7 +853,7 @@ def channel_media(
     headers = {
         "ETag": etag,
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-cache, must-revalidate",
     }
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)

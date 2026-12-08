@@ -102,6 +102,11 @@ class Channel(TimestampMixin, Base):
         UniqueConstraint("id", "account_id", name="uq_channels_id_account"),
         CheckConstraint("interval_minutes >= 1", name="interval_minutes_min"),
         CheckConstraint(
+            "NOT content_regex_enabled OR "
+            "(content_regex IS NOT NULL AND btrim(content_regex) <> '')",
+            name="channel_regex_enabled_requires_pattern",
+        ),
+        CheckConstraint(
             "api_port IS NULL OR (api_port >= 1 AND api_port <= 65535)",
             name="api_port_range",
         ),
@@ -132,6 +137,13 @@ class Channel(TimestampMixin, Base):
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     whitelist_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    content_regex_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    content_regex: Mapped[str | None] = mapped_column(String(512))
+    visibility_version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
     api_port: Mapped[int | None] = mapped_column(Integer, unique=True)
     api_status: Mapped[str] = mapped_column(String(20), default="unbound", nullable=False)
     api_error: Mapped[str | None] = mapped_column(Text)

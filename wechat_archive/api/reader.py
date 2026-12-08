@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from ..db.models import ApiToken, Channel, ChannelSource, Message
 from ..db.session import get_db
 from ..security import hash_token
-from .schemas import MessageOut
+from ..services.message_visibility import channel_message_condition, prepare_regex_query
 from .message_filters import ArchiveFilters
+from .schemas import MessageOut
 
 router = APIRouter(prefix="/api/v1/reader")
 
@@ -90,6 +91,9 @@ def messages(
 ):
     if token.channel_id is not None and token.channel_id != channel_id:
         raise HTTPException(status_code=403, detail="token is scoped to another channel")
+    prepare_regex_query(db, filters.content_regex, channel_id=channel_id)
+    if before_time is not None and before_id is None:
+        raise HTTPException(400, "before_id is required with before_time")
     if before_time is not None and before_time.tzinfo is None:
         raise HTTPException(status_code=400, detail="before_time must include a timezone")
     if before_id is not None and before_time is None:
@@ -100,7 +104,9 @@ def messages(
                 (ChannelSource.conversation_id == Message.conversation_id)
                 & (ChannelSource.account_id == Message.account_id),
             )
+            .join(Channel, Channel.id == ChannelSource.channel_id)
             .where(
+                channel_message_condition(),
                 Message.id == before_id,
                 Message.conversation_id == conversation_id,
                 ChannelSource.channel_id == channel_id,
@@ -115,7 +121,9 @@ def messages(
             (ChannelSource.conversation_id == Message.conversation_id)
             & (ChannelSource.account_id == Message.account_id),
         )
+        .join(Channel, Channel.id == ChannelSource.channel_id)
         .where(
+            channel_message_condition(),
             ChannelSource.channel_id == channel_id,
             Message.conversation_id == conversation_id,
             *filters.conditions(),

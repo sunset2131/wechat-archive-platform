@@ -6,7 +6,14 @@ from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_serializer
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_serializer,
+)
 
 
 def _wall_time(value: time) -> time:
@@ -17,6 +24,15 @@ def _wall_time(value: time) -> time:
 
 WallTime = Annotated[time, AfterValidator(_wall_time)]
 Weekday = Annotated[int, Field(ge=1, le=7)]
+
+
+def _regex_text(value: str) -> str:
+    if "\0" in value:
+        raise ValueError("正则表达式包含无效字符")
+    return value
+
+
+RegexText = Annotated[str, Field(max_length=512), AfterValidator(_regex_text)]
 
 
 class LoginIn(BaseModel):
@@ -30,6 +46,8 @@ class AdminPasswordChangeIn(BaseModel):
 
 
 class ChannelCreate(BaseModel):
+    content_regex_enabled: bool = False
+    content_regex: RegexText | None = None
     name: str = Field(min_length=1, max_length=128)
     slug: str | None = Field(default=None, max_length=128)
     account_id: int
@@ -48,6 +66,8 @@ class ChannelCreate(BaseModel):
 
 
 class ChannelUpdate(BaseModel):
+    content_regex_enabled: bool | None = None
+    content_regex: RegexText | None = None
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = None
     interval_minutes: int | None = Field(default=None, ge=1)
@@ -114,6 +134,9 @@ class ChannelOut(BaseModel):
     api_error: str | None
     share_main_port: bool = False
     whitelist_version: int
+    content_regex_enabled: bool = False
+    content_regex: str | None = None
+    visibility_version: int = 1
     source_count: int = 0
     is_favorite: bool = False
     api_access: ChannelApiAccess | None = None

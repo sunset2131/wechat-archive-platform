@@ -5,21 +5,28 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import threading
-import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
+from ..archive.media import message_media_payloads, resolve_asset_path
 from ..config import get_settings
 from ..db.models import Channel, ChannelSource, MediaAsset, Message, MessageMedia
 from ..db.session import session_scope
-from ..archive.media import message_media_payloads, resolve_asset_path
 from ..logging import get_logger
 from ..security import hash_token
+from ..services.message_visibility import (
+    channel_message_condition,
+    prepare_regex_query,
+    regex_http_error,
+)
 from .message_filters import MessageFilters
 
 logger = get_logger(__name__)
@@ -132,7 +139,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("Cache-Control", "private, no-cache, must-revalidate")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return
@@ -141,7 +148,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(asset.size_bytes))
         self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", "private, no-cache, must-revalidate")
         self.end_headers()
         with path.open("rb") as media_file:
             shutil.copyfileobj(media_file, self.wfile)
@@ -206,6 +213,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     return
                 media_match = re.fullmatch(r"/v1/media/(\d+)", parsed.path)
                 if media_match:
+                    prepare_regex_query(db, channel_id=self.channel_id)
                     media_id = int(media_match.group(1))
                     asset = db.execute(
                         select(MediaAsset)
@@ -216,7 +224,12 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                             (ChannelSource.conversation_id == Message.conversation_id)
                             & (ChannelSource.account_id == Message.account_id),
                         )
+                        .join(Channel, Channel.id == ChannelSource.channel_id)
                         .where(
+                            Channel.id == self.channel_id,
+                            Channel.api_token_hash == token_hash,
+                            Channel.api_port == port,
+                            channel_message_condition(),
                             ChannelSource.channel_id == self.channel_id,
                             MessageMedia.id == media_id,
                         )
@@ -235,8 +248,9 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                             if name in query
                         })
                     except ValidationError:
-                        self._send(422, {"detail": "筛选参数无效，请检查带时区的起止时间"})
+                        self._send(422, {"detail": "筛选参数无效，请核对正则表达式、消息类型和带时区的起止时间"})
                         return
+                    prepare_regex_query(db, filters.content_regex, channel_id=self.channel_id)
                     try:
                         conversation_id = int(query.get("conversation_id", ["0"])[0])
                         before_id = query.get("before_id", [None])[0]
@@ -270,6 +284,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                                 Channel.api_token_hash == token_hash,
                                 Channel.api_port == port,
                                 ChannelSource.channel_id == self.channel_id,
+                                channel_message_condition(),
                                 Message.id == before_id,
                                 Message.conversation_id == conversation_id,
                             )
@@ -294,6 +309,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                             Channel.api_port == port,
                             ChannelSource.channel_id == self.channel_id,
                             Message.conversation_id == conversation_id,
+                            channel_message_condition(),
                             *filters.conditions(),
                         )
                     )
@@ -332,6 +348,15 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     )
                     return
                 self._send(404, {"detail": "not found"})
+        except HTTPException as exc:
+            self._send(exc.status_code, {"detail": exc.detail})
+        except DBAPIError as exc:
+            error = regex_http_error(exc)
+            if error is not None:
+                self._send(error.status_code, {"detail": error.detail})
+            else:
+                logger.warning("通道 %s 数据库请求失败", self.channel_id)
+                self._send(500, {"detail": "数据库请求失败"})
         except Exception as exc:
             logger.warning("通道 %s 请求处理失败：%s", self.channel_id, exc)
             self._send(500, {"detail": "internal error"})

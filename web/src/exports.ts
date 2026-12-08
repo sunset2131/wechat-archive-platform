@@ -1,5 +1,4 @@
-import type { ApiError } from "./api";
-import { sanitizeDownloadFilename } from "./api";
+import { extractApiErrorMessage, sanitizeDownloadFilename } from "./api";
 import { normalizeMessageFilters, type MessageFilterDraft } from "./messageFilters";
 import type {
   Channel,
@@ -76,6 +75,7 @@ export function serializeExportPayload(payload: ChannelExportPayload): string {
   return JSON.stringify({
     conversation_ids: [...payload.conversation_ids].sort((a, b) => a - b),
     q: payload.q ?? null,
+    content_regex: payload.content_regex ?? null,
     sender_username: payload.sender_username ?? null,
     base_type: payload.base_type ?? null,
     start_time: payload.start_time ?? null,
@@ -100,36 +100,36 @@ export function formatExportErrorMessage(
   error: unknown,
   action: "preview" | "download",
 ): string {
-  const apiError = error as ApiError | undefined;
-  const status = apiError?.status;
-  const rawMessage =
-    typeof apiError?.message === "string" && apiError.message.trim()
-      ? apiError.message.trim()
-      : "";
+  const { status, rawMessage, hasSpecificMessage } = extractApiErrorMessage(error);
   const actionLabel = action === "preview" ? "预览导出范围" : "下载导出文件";
 
   if (status === 413) {
-    return rawMessage
+    return hasSpecificMessage
       ? `超出单次导出上限（413）：${rawMessage}。请减少会话数或缩小筛选范围。`
       : "导出内容超出单次上限（413），请减少会话数或缩小筛选范围后重试。";
   }
   if (status === 409) {
-    return rawMessage
+    return hasSpecificMessage
       ? `导出状态冲突（409）：${rawMessage}`
-      : "当前导出任务冲突或归档状态暂不可导出（409），请稍后重试。";
+      : "当前导出任务冲突或通道白名单/可见性规则已变更（409），请重新预览后重试。";
   }
   if (status === 422) {
-    return rawMessage
+    return hasSpecificMessage
       ? `导出参数校验未通过（422）：${rawMessage}`
-      : "导出参数或筛选条件格式无效（422），请检查所选会话、消息类型与时间范围。";
+      : "导出参数或正则表达式语法无效（422），请检查所选会话、正则筛选、消息类型与时间范围。";
+  }
+  if (status === 504) {
+    return hasSpecificMessage
+      ? `${actionLabel}超时（504）：${rawMessage}`
+      : `${actionLabel}超时（504），正则筛选耗时过长，请简化正则表达式或缩小会话与时间范围后重试。`;
   }
   if (status === 403) {
-    return rawMessage
+    return hasSpecificMessage
       ? `请求校验失败（403）：${rawMessage}`
       : "会话权限或 CSRF 校验失败（403），请刷新页面后重试。";
   }
   if (status === 404) {
-    return rawMessage
+    return hasSpecificMessage
       ? `导出目标不存在（404）：${rawMessage}`
       : "通道或所选白名单会话不存在（404），请刷新后重试。";
   }
@@ -165,7 +165,7 @@ export function describePreviewSummary(
     return {
       state: "empty",
       headline: "当前范围内没有可导出的归档消息（0 条）",
-      detail: "请调整白名单会话选择或放宽关键词、发送者、类型与时间范围条件。",
+      detail: "请调整白名单会话选择，或放宽关键词、正则、发送者、类型与时间范围条件。",
     };
   }
 

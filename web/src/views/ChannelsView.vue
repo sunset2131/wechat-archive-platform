@@ -12,6 +12,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Regex,
   Search,
   Server,
   Star,
@@ -22,6 +23,7 @@ import {
 import { api, statusLabel, statusTone } from "../api";
 import type { Channel, SnapshotPolicy } from "../types";
 import { accessNeedsAttention } from "../access";
+import { getActiveChannelContentRegex } from "../messageFilters";
 import { scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
@@ -402,6 +404,14 @@ onMounted(load);
             >
               <Server class="h-3.5 w-3.5" />
               :{{ channel.api_port }}
+            </span>
+            <span
+              v-if="getActiveChannelContentRegex(channel)"
+              class="inline-flex max-w-[220px] items-center gap-1.5 truncate rounded-full bg-secondary-container px-2.5 py-1 font-medium text-on-secondary-container"
+              :title="`已启用通道可见性规则：${getActiveChannelContentRegex(channel)}`"
+            >
+              <Regex class="h-3.5 w-3.5 shrink-0" />
+              <span class="truncate">正则规则生效中</span>
             </span>
             <span
               v-if="accessNeedsAttention(channel)"

@@ -37,6 +37,7 @@ describe("channel scoped export payload, preview and errors", () => {
       conversationIds: [12, 5, 12, 8],
       draft: {
         q: "发票",
+        content_regex: "(发票|报销)[[:digit:]]+",
         sender_username: "",
         base_type: "3",
         start_time: "2026-12-01T00:00",
@@ -52,6 +53,7 @@ describe("channel scoped export payload, preview and errors", () => {
       payload: {
         conversation_ids: [5, 8, 12],
         q: "发票",
+        content_regex: "(发票|报销)[[:digit:]]+",
         base_type: 3,
         start_time: "2026-12-01T00:00:00+08:00",
         format: "html",
@@ -61,6 +63,54 @@ describe("channel scoped export payload, preview and errors", () => {
     if (valid.ok) {
       expect("sender_username" in valid.payload).toBe(false);
       expect("end_time" in valid.payload).toBe(false);
+    }
+
+    const withoutRegex = buildChannelExportPayload({
+      conversationIds: [5],
+      draft: { ...createEmptyFilterDraft(), content_regex: "   " },
+      timeZone: "Asia/Shanghai",
+      format: "csv",
+      includeImages: false,
+    });
+    expect(withoutRegex.ok).toBe(true);
+    if (withoutRegex.ok) {
+      expect("content_regex" in withoutRegex.payload).toBe(false);
+    }
+
+    const overLimitRegex = buildChannelExportPayload({
+      conversationIds: [5],
+      draft: { ...createEmptyFilterDraft(), content_regex: "x".repeat(513) },
+      timeZone: "Asia/Shanghai",
+      format: "csv",
+      includeImages: false,
+    });
+    expect(overLimitRegex.ok).toBe(false);
+
+    const emoji512 = "😀".repeat(512);
+    const emoji513 = "😀".repeat(513);
+    const emojiExact = buildChannelExportPayload({
+      conversationIds: [5],
+      draft: { ...createEmptyFilterDraft(), content_regex: emoji512 },
+      timeZone: "Asia/Shanghai",
+      format: "csv",
+      includeImages: false,
+    });
+    expect(emojiExact.ok).toBe(true);
+    if (emojiExact.ok) {
+      expect(emojiExact.payload.content_regex).toBe(emoji512);
+    }
+
+    const emojiOver = buildChannelExportPayload({
+      conversationIds: [5],
+      draft: { ...createEmptyFilterDraft(), content_regex: emoji513 },
+      timeZone: "Asia/Shanghai",
+      format: "csv",
+      includeImages: false,
+    });
+    expect(emojiOver.ok).toBe(false);
+    if (!emojiOver.ok) {
+      expect(emojiOver.error).toContain("513");
+      expect(emojiOver.error).not.toContain("1026");
     }
   });
 
@@ -93,12 +143,20 @@ describe("channel scoped export payload, preview and errors", () => {
       format: "json",
       includeImages: true,
     });
+    const withRegex = buildChannelExportPayload({
+      conversationIds: [2, 9],
+      draft: { ...createEmptyFilterDraft(), q: "abc", content_regex: "P[01]" },
+      timeZone: "UTC",
+      format: "json",
+      includeImages: false,
+    });
 
-    expect(first.ok && reordered.ok && changed.ok && withImages.ok).toBe(true);
-    if (first.ok && reordered.ok && changed.ok && withImages.ok) {
+    expect(first.ok && reordered.ok && changed.ok && withImages.ok && withRegex.ok).toBe(true);
+    if (first.ok && reordered.ok && changed.ok && withImages.ok && withRegex.ok) {
       expect(serializeExportPayload(first.payload)).toBe(serializeExportPayload(reordered.payload));
       expect(serializeExportPayload(first.payload)).not.toBe(serializeExportPayload(changed.payload));
       expect(serializeExportPayload(first.payload)).not.toBe(serializeExportPayload(withImages.payload));
+      expect(serializeExportPayload(first.payload)).not.toBe(serializeExportPayload(withRegex.payload));
     }
   });
 
@@ -154,5 +212,16 @@ describe("channel scoped export payload, preview and errors", () => {
     });
     expect(formatExportErrorMessage(err422, "preview")).toContain("422");
     expect(formatExportErrorMessage(err422, "preview")).toContain("conversation_ids");
+
+    const err422Generic = Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+    expect(formatExportErrorMessage(err422Generic, "preview")).toContain("正则表达式语法无效");
+
+    const err504Generic = Object.assign(new Error("Gateway Timeout"), { status: 504 });
+    expect(formatExportErrorMessage(err504Generic, "download")).toContain("504");
+    expect(formatExportErrorMessage(err504Generic, "download")).toContain("超时");
+
+    const err504Detail = Object.assign(new Error("正则查询超过 2000ms 超时"), { status: 504 });
+    expect(formatExportErrorMessage(err504Detail, "preview")).toContain("504");
+    expect(formatExportErrorMessage(err504Detail, "preview")).toContain("2000ms");
   });
 });

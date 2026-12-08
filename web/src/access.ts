@@ -19,6 +19,12 @@ export const MESSAGE_QUERY_PARAMS: readonly MessageQueryParamDoc[] = [
     description: "正文关键词，按字面包含匹配且英文忽略大小写；% 与 _ 按普通字符处理。",
   },
   {
+    name: "content_regex",
+    type: "string (≤512)",
+    description:
+      "PostgreSQL 正则表达式（~*，大小写不敏感），仅匹配 content_text，拒绝 NUL 字符；与已启用通道规则及其他参数按 AND 取交集，不能扩大通道可见范围；URL 传参时请做 URL 编码。非法语法返回 422，匹配超时（2000ms）返回 504。",
+  },
+  {
     name: "sender_username",
     type: "string (≤255)",
     description: "发送者精确账号字段（如 wxid_xxx），请勿填写昵称或备注名。",
@@ -51,7 +57,7 @@ export const MESSAGE_QUERY_PARAMS: readonly MessageQueryParamDoc[] = [
 ] as const;
 
 export const MESSAGE_FILTER_RULES_SUMMARY =
-  "所有筛选条件按 AND 组合；当 has_more 为 true 时，下一页请原样保留全部已有筛选参数，并成对传入 next_before_id 与经 URL 编码的 next_before_time。";
+  "所有筛选条件按 AND 组合；若通道已启用消息可见性规则，请求级 content_regex 仅在其允许范围内进一步取交集（非法正则返回 422，查询超时 2000ms 返回 504）。当 has_more 为 true 时，下一页请原样保留全部已有筛选参数，并成对传入 next_before_id 与经 URL 编码的 next_before_time。";
 
 export type AccessMode = "main" | "dedicated";
 
@@ -201,10 +207,11 @@ export function buildApiExamples(endpoint: ResolvedEndpoint): ApiExamples {
     `${sourceVariable} = Invoke-RestMethod "$base/sources" -Headers $headers`,
     `if (${sourceList}) {`,
     `  $conversationId = ${sourceList}[0].conversation_id`,
-    "  # 多条件按 AND 组合；EscapeDataString 会对中文、%/_ 与 +08:00 做 URL 编码，避免 + 变为空格",
+    "  # 多条件按 AND 组合（与已启用通道规则取交集）；EscapeDataString 会对中文、正则元字符、%/_ 与 +08:00 做 URL 编码",
     "  $filters = [ordered]@{",
     '    conversation_id = "$conversationId"',
     '    q               = "对账_100%"',
+    '    content_regex   = "(告警|对账).*[0-9]+"',
     '    sender_username = "wxid_example"',
     '    base_type       = "1"',
     '    start_time      = "2026-12-01T00:00:00+08:00"',
@@ -225,10 +232,11 @@ export function buildApiExamples(endpoint: ResolvedEndpoint): ApiExamples {
   const filteredCurl = [
     `# 首次调用前设置 export WECHAT_ARCHIVE_CHANNEL_TOKEN='${TOKEN_PLACEHOLDER}'`,
     `BASE=${curlBase}`,
-    "# --data-urlencode 会自动编码中文、%/_ 与 +08:00；多条件按 AND 组合，sender_username 须填精确账号而非昵称",
+    "# --data-urlencode 会自动编码中文、正则元字符、%/_ 与 +08:00；多条件与已启用通道规则按 AND 取交集，sender_username 须填精确账号",
     'curl -sSG -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" "$BASE/messages" \\',
     '  --data-urlencode "conversation_id=<CONVERSATION_ID>" \\',
     '  --data-urlencode "q=对账_100%" \\',
+    '  --data-urlencode "content_regex=(告警|对账).*[0-9]+" \\',
     '  --data-urlencode "sender_username=wxid_example" \\',
     '  --data-urlencode "base_type=1" \\',
     '  --data-urlencode "start_time=2026-12-01T00:00:00+08:00" \\',
@@ -238,6 +246,7 @@ export function buildApiExamples(endpoint: ResolvedEndpoint): ApiExamples {
     'curl -sSG -H "X-Channel-Token: $WECHAT_ARCHIVE_CHANNEL_TOKEN" "$BASE/messages" \\',
     '  --data-urlencode "conversation_id=<CONVERSATION_ID>" \\',
     '  --data-urlencode "q=对账_100%" \\',
+    '  --data-urlencode "content_regex=(告警|对账).*[0-9]+" \\',
     '  --data-urlencode "sender_username=wxid_example" \\',
     '  --data-urlencode "base_type=1" \\',
     '  --data-urlencode "start_time=2026-12-01T00:00:00+08:00" \\',
@@ -280,11 +289,12 @@ export function buildReaderApiExamples(origin: string): ReaderApiExamples {
     '  $sources = Invoke-RestMethod "$base/sources?channel_id=$channelId" -Headers $headers',
     "  if ($sources) {",
     "    $conversationId = $sources[0].conversation_id",
-    "    # Reader /messages 额外需要 channel_id；所有筛选值经 EscapeDataString 编码，避免 +08:00 变为空格",
+    "    # Reader /messages 额外需要 channel_id；EscapeDataString 会编码中文、正则元字符与 +08:00（与通道规则取交集）",
     "    $filters = [ordered]@{",
     '      channel_id      = "$channelId"',
     '      conversation_id = "$conversationId"',
     '      q               = "对账_100%"',
+    '      content_regex   = "(告警|对账).*[0-9]+"',
     '      sender_username = "wxid_example"',
     '      base_type       = "1"',
     '      start_time      = "2026-12-01T00:00:00+08:00"',
@@ -311,11 +321,12 @@ export function buildReaderApiExamples(origin: string): ReaderApiExamples {
     "# 2) 读取指定通道的白名单会话列表（用上一步返回的 id 替换 <CHANNEL_ID>）",
     'curl -sSG -H "Authorization: Bearer $WECHAT_ARCHIVE_READER_TOKEN" "$BASE/sources" \\',
     '  --data-urlencode "channel_id=<CHANNEL_ID>"',
-    "# 3) 按条件筛选消息（Reader 额外需要 channel_id；--data-urlencode 自动编码中文、%/_ 与 +08:00）",
+    "# 3) 按条件筛选消息（Reader 额外需要 channel_id；--data-urlencode 自动编码中文、正则元字符、%/_ 与 +08:00）",
     'curl -sSG -H "Authorization: Bearer $WECHAT_ARCHIVE_READER_TOKEN" "$BASE/messages" \\',
     '  --data-urlencode "channel_id=<CHANNEL_ID>" \\',
     '  --data-urlencode "conversation_id=<CONVERSATION_ID>" \\',
     '  --data-urlencode "q=对账_100%" \\',
+    '  --data-urlencode "content_regex=(告警|对账).*[0-9]+" \\',
     '  --data-urlencode "sender_username=wxid_example" \\',
     '  --data-urlencode "base_type=1" \\',
     '  --data-urlencode "start_time=2026-12-01T00:00:00+08:00" \\',
@@ -326,6 +337,7 @@ export function buildReaderApiExamples(origin: string): ReaderApiExamples {
     '  --data-urlencode "channel_id=<CHANNEL_ID>" \\',
     '  --data-urlencode "conversation_id=<CONVERSATION_ID>" \\',
     '  --data-urlencode "q=对账_100%" \\',
+    '  --data-urlencode "content_regex=(告警|对账).*[0-9]+" \\',
     '  --data-urlencode "sender_username=wxid_example" \\',
     '  --data-urlencode "base_type=1" \\',
     '  --data-urlencode "start_time=2026-12-01T00:00:00+08:00" \\',
@@ -355,6 +367,7 @@ export function buildPostgresExample(dbAccess: ChannelDbAccess | null): string {
     "",
     `# 只读角色：${role}`,
     `# 视图：${schema}.${dbAccess?.views?.join(` / ${schema}.`) || "v_messages"}`,
+    "# 若通道启用了消息可见性规则，视图已自动应用该规则；直连执行正则查询时建议按需设置 statement_timeout（例如 2000ms）。",
     "# 连接串、主机和数据库由管理员提供；密码使用环境变量，不写入面板或脚本。",
   ].join("\n");
 }

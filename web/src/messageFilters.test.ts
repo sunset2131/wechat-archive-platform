@@ -1,19 +1,29 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONTENT_REGEX_MAX_LENGTH,
   accumulateScopedSenderSuggestions,
   baseTypeLabel,
   buildMessagesQueryParams,
   countActiveMessageFilters,
+  countCodePoints,
   createEmptyFilterDraft,
   describeMessageFilters,
   filterChannelSources,
   findSenderSuggestionIndex,
+  formatChannelSaveError,
+  formatMessageQueryError,
+  getActiveChannelContentRegex,
   hasActiveMessageFilters,
+  hasDraftFilterValues,
+  hasSavedInactiveChannelContentRegex,
   mergeSenderSuggestions,
   nextSenderSuggestionIndex,
   normalizeMessageFilters,
+  serializeChannelVisibilityRule,
   serializeMessageFilters,
   updateDraftSenderUsername,
+  validateChannelContentRegex,
+  validateFilterContentRegex,
 } from "./messageFilters";
 
 describe("shared archived message filter normalization and query params", () => {
@@ -21,6 +31,7 @@ describe("shared archived message filter normalization and query params", () => 
     const result = normalizeMessageFilters(
       {
         q: "   ",
+        content_regex: "   ",
         sender_username: "  ",
         base_type: "",
         start_time: "",
@@ -33,12 +44,14 @@ describe("shared archived message filter normalization and query params", () => 
       expect(hasActiveMessageFilters(result.filters)).toBe(false);
       expect(countActiveMessageFilters(result.filters)).toBe(0);
     }
+    expect(hasDraftFilterValues(createEmptyFilterDraft())).toBe(false);
   });
 
-  it("normalizes keyword, exact sender username, non-negative base_type, and channel-timezone ISO bounds", () => {
+  it("normalizes keyword, content_regex, exact sender username, non-negative base_type, and channel-timezone ISO bounds", () => {
     const result = normalizeMessageFilters(
       {
         q: "季度复盘",
+        content_regex: "(告警|复盘)[[:digit:]]+",
         sender_username: "wxid_stable_001",
         base_type: "49",
         start_time: "2026-12-06T09:00",
@@ -51,6 +64,7 @@ describe("shared archived message filter normalization and query params", () => 
       ok: true,
       filters: {
         q: "季度复盘",
+        content_regex: "(告警|复盘)[[:digit:]]+",
         sender_username: "wxid_stable_001",
         base_type: 49,
         start_time: "2026-12-06T09:00:00+08:00",
@@ -58,18 +72,24 @@ describe("shared archived message filter normalization and query params", () => 
       },
     });
     if (result.ok) {
-      expect(countActiveMessageFilters(result.filters)).toBe(5);
+      expect(countActiveMessageFilters(result.filters)).toBe(6);
       const badges = describeMessageFilters(result.filters, "Asia/Shanghai");
       expect(badges.map((b) => b.key)).toEqual([
         "q",
+        "content_regex",
         "sender_username",
         "base_type",
         "start_time",
         "end_time",
       ]);
-      expect(badges[2].value).toBe("链接与文件类 (49)");
-      expect(badges[3].value).toBe("2026-12-06 09:00 UTC+08:00");
-      expect(badges[4].value).toBe("2026-12-06 18:30 UTC+08:00");
+      expect(badges[1]).toEqual({
+        key: "content_regex",
+        label: "正则匹配",
+        value: "(告警|复盘)[[:digit:]]+",
+      });
+      expect(badges[3].value).toBe("链接与文件类 (49)");
+      expect(badges[4].value).toBe("2026-12-06 09:00 UTC+08:00");
+      expect(badges[5].value).toBe("2026-12-06 18:30 UTC+08:00");
     }
   });
 
@@ -159,6 +179,7 @@ describe("shared archived message filter normalization and query params", () => 
       beforeTime: "2026-12-06T01:00:00Z",
       filters: {
         q: "设计稿",
+        content_regex: "(告警|设计).*P[01]",
         sender_username: "wxid_alice",
         base_type: 3,
         start_time: "2026-12-01T00:00:00+08:00",
@@ -170,6 +191,7 @@ describe("shared archived message filter normalization and query params", () => 
     expect(pagedParams.get("before_id")).toBe("9001");
     expect(pagedParams.get("before_time")).toBe("2026-12-06T01:00:00Z");
     expect(pagedParams.get("q")).toBe("设计稿");
+    expect(pagedParams.get("content_regex")).toBe("(告警|设计).*P[01]");
     expect(pagedParams.get("sender_username")).toBe("wxid_alice");
     expect(pagedParams.get("base_type")).toBe("3");
     expect(pagedParams.get("start_time")).toBe("2026-12-01T00:00:00+08:00");
@@ -179,6 +201,221 @@ describe("shared archived message filter normalization and query params", () => 
     expect(baseTypeLabel(10000)).toBe("系统 (10000)");
     expect(baseTypeLabel(48)).toBe("类型码 48");
     expect(serializeMessageFilters({ q: "a" })).not.toBe(serializeMessageFilters({ q: "b" }));
+    expect(serializeMessageFilters({ content_regex: "a+" })).not.toBe(
+      serializeMessageFilters({ content_regex: "b+" }),
+    );
+    expect(serializeMessageFilters({ content_regex: "a+" })).not.toBe(serializeMessageFilters({}));
+  });
+
+  it("enforces 512-char and NUL bounds on content_regex without rejecting valid PostgreSQL regex syntax", () => {
+    // PostgreSQL-specific regex constructs that JS RegExp would reject must be accepted client-side
+    const pgPatterns = [
+      "[[:digit:]]{4}-[[:alpha:]]+",
+      "\\m告警\\M",
+      "(?i)p[01]\\y",
+      " 保留空格 ",
+    ];
+    for (const pattern of pgPatterns) {
+      expect(validateFilterContentRegex(pattern)).toEqual({ ok: true, value: pattern });
+      expect(validateChannelContentRegex({ enabled: true, pattern })).toEqual({
+        ok: true,
+        value: pattern,
+      });
+      const normalized = normalizeMessageFilters(
+        { ...createEmptyFilterDraft(), content_regex: pattern },
+        "Asia/Shanghai",
+      );
+      expect(normalized).toEqual({ ok: true, filters: { content_regex: pattern } });
+    }
+
+    // Exact 512-char boundary is allowed; 513 is rejected
+    const exactMax = "a".repeat(CONTENT_REGEX_MAX_LENGTH);
+    const overMax = "a".repeat(CONTENT_REGEX_MAX_LENGTH + 1);
+    expect(validateFilterContentRegex(exactMax)).toEqual({ ok: true, value: exactMax });
+    expect(validateChannelContentRegex({ enabled: true, pattern: exactMax })).toEqual({
+      ok: true,
+      value: exactMax,
+    });
+    expect(validateFilterContentRegex(overMax)).toMatchObject({ ok: false });
+    expect(
+      normalizeMessageFilters({ ...createEmptyFilterDraft(), content_regex: overMax }, "UTC"),
+    ).toMatchObject({ ok: false, field: "content_regex" });
+    expect(validateChannelContentRegex({ enabled: false, pattern: overMax })).toMatchObject({
+      ok: false,
+    });
+
+    // NUL byte is always rejected (even when whitespace or switch off)
+    expect(validateFilterContentRegex("abc\u0000def")).toMatchObject({ ok: false });
+    expect(validateFilterContentRegex("   \u0000   ")).toMatchObject({ ok: false });
+    expect(validateChannelContentRegex({ enabled: false, pattern: "abc\u0000" })).toMatchObject({
+      ok: false,
+    });
+
+    // Channel rule enabled requires non-empty pattern; disabled normalizes empty/blank to null
+    expect(validateChannelContentRegex({ enabled: true, pattern: "" })).toMatchObject({
+      ok: false,
+    });
+    expect(validateChannelContentRegex({ enabled: true, pattern: "   \t\n " })).toMatchObject({
+      ok: false,
+    });
+    expect(validateChannelContentRegex({ enabled: false, pattern: "" })).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(validateChannelContentRegex({ enabled: false, pattern: "   " })).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(validateChannelContentRegex({ enabled: false, pattern: "告警|异常" })).toEqual({
+      ok: true,
+      value: "告警|异常",
+    });
+  });
+
+  it("counts regex length by Unicode code points (matching Python/PostgreSQL) at the 512/513 emoji boundary", () => {
+    const emoji512 = "😀".repeat(CONTENT_REGEX_MAX_LENGTH);
+    const emoji513 = "😀".repeat(CONTENT_REGEX_MAX_LENGTH + 1);
+    const mixed512 = `告警${"🚀".repeat(CONTENT_REGEX_MAX_LENGTH - 3)}!`;
+    const mixed513 = `${mixed512}🔥`;
+
+    // Non-BMP emojis occupy 2 UTF-16 code units in JS (.length) but 1 Unicode code point
+    expect(emoji512.length).toBe(1024);
+    expect(countCodePoints(emoji512)).toBe(512);
+    expect(emoji513.length).toBe(1026);
+    expect(countCodePoints(emoji513)).toBe(513);
+    expect(countCodePoints(mixed512)).toBe(512);
+    expect(countCodePoints(mixed513)).toBe(513);
+    expect(countCodePoints("👨‍👩‍👧")).toBe(5);
+
+    // 512 non-BMP emojis must pass validation (JS .length = 1024, code points = 512)
+    expect(validateFilterContentRegex(emoji512)).toEqual({ ok: true, value: emoji512 });
+    expect(validateChannelContentRegex({ enabled: true, pattern: emoji512 })).toEqual({
+      ok: true,
+      value: emoji512,
+    });
+    expect(
+      normalizeMessageFilters({ ...createEmptyFilterDraft(), content_regex: emoji512 }, "UTC"),
+    ).toEqual({ ok: true, filters: { content_regex: emoji512 } });
+    expect(validateFilterContentRegex(mixed512)).toEqual({ ok: true, value: mixed512 });
+
+    // 513 non-BMP emojis must fail and report 513 (not 1026)
+    const filterOver = validateFilterContentRegex(emoji513);
+    expect(filterOver.ok).toBe(false);
+    if (!filterOver.ok) {
+      expect(filterOver.error).toContain("513");
+      expect(filterOver.error).not.toContain("1026");
+    }
+
+    const channelOver = validateChannelContentRegex({ enabled: true, pattern: emoji513 });
+    expect(channelOver.ok).toBe(false);
+    if (!channelOver.ok) {
+      expect(channelOver.error).toContain("513");
+      expect(channelOver.error).not.toContain("1026");
+    }
+
+    const normalizedOver = normalizeMessageFilters(
+      { ...createEmptyFilterDraft(), content_regex: mixed513 },
+      "Asia/Shanghai",
+    );
+    expect(normalizedOver.ok).toBe(false);
+    if (!normalizedOver.ok) {
+      expect(normalizedOver.field).toBe("content_regex");
+      expect(normalizedOver.error).toContain("513");
+    }
+  });
+
+  it("serializes channel visibility rule toggle, pattern, and visibility_version deterministically", () => {
+    const legacy = serializeChannelVisibilityRule({});
+    const explicitOff = serializeChannelVisibilityRule({
+      content_regex_enabled: false,
+      content_regex: null,
+      visibility_version: null,
+    });
+    expect(legacy).toBe(explicitOff);
+
+    const enabledV1 = serializeChannelVisibilityRule({
+      content_regex_enabled: true,
+      content_regex: "告警",
+      visibility_version: 1,
+    });
+    const disabledWithPatternV1 = serializeChannelVisibilityRule({
+      content_regex_enabled: false,
+      content_regex: "告警",
+      visibility_version: 1,
+    });
+    const enabledChangedPatternV1 = serializeChannelVisibilityRule({
+      content_regex_enabled: true,
+      content_regex: "故障",
+      visibility_version: 1,
+    });
+    const enabledV2 = serializeChannelVisibilityRule({
+      content_regex_enabled: true,
+      content_regex: "告警",
+      visibility_version: 2,
+    });
+
+    expect(enabledV1).not.toBe(disabledWithPatternV1);
+    expect(enabledV1).not.toBe(enabledChangedPatternV1);
+    expect(enabledV1).not.toBe(enabledV2);
+    expect(enabledV1).not.toBe(explicitOff);
+  });
+
+  it("handles active/saved/legacy channel visibility rule helpers and readable Chinese 422/504 errors", () => {
+    // Legacy channel record without content_regex fields
+    expect(getActiveChannelContentRegex(null)).toBeNull();
+    expect(getActiveChannelContentRegex({})).toBeNull();
+    expect(hasSavedInactiveChannelContentRegex({})).toBe(false);
+
+    // Disabled with saved rule
+    expect(
+      getActiveChannelContentRegex({ content_regex_enabled: false, content_regex: "ERROR" }),
+    ).toBeNull();
+    expect(
+      hasSavedInactiveChannelContentRegex({ content_regex_enabled: false, content_regex: "ERROR" }),
+    ).toBe(true);
+
+    // Enabled with valid rule
+    expect(
+      getActiveChannelContentRegex({ content_regex_enabled: true, content_regex: "ERROR|WARN" }),
+    ).toBe("ERROR|WARN");
+    expect(
+      hasSavedInactiveChannelContentRegex({
+        content_regex_enabled: true,
+        content_regex: "ERROR|WARN",
+      }),
+    ).toBe(false);
+
+    // Enabled with blank rule (defensive)
+    expect(
+      getActiveChannelContentRegex({ content_regex_enabled: true, content_regex: "   " }),
+    ).toBeNull();
+
+    // 422 and 504 error formatting for message queries and channel saves
+    const err422Specific = Object.assign(new Error("正则表达式语法无效：缺少右括号"), {
+      status: 422,
+    });
+    expect(formatMessageQueryError(err422Specific, "load")).toContain("422");
+    expect(formatMessageQueryError(err422Specific, "load")).toContain("缺少右括号");
+
+    const err422Generic = Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+    expect(formatMessageQueryError(err422Generic, "load")).toContain("正则表达式语法无效");
+
+    const err504Generic = Object.assign(new Error("Gateway Timeout"), { status: 504 });
+    expect(formatMessageQueryError(err504Generic, "older")).toContain("504");
+    expect(formatMessageQueryError(err504Generic, "older")).toContain("超时");
+
+    const err504Specific = Object.assign(new Error("正则筛选超过 2000ms 上限"), { status: 504 });
+    expect(formatMessageQueryError(err504Specific, "load")).toContain("2000ms");
+
+    const save422 = formatChannelSaveError(err422Specific);
+    expect(save422.isRegexRelated).toBe(true);
+    expect(save422.message).toContain("422");
+    expect(save422.message).toContain("缺少右括号");
+
+    const save504 = formatChannelSaveError(err504Generic);
+    expect(save504.isRegexRelated).toBe(true);
+    expect(save504.message).toContain("504");
+    expect(save504.message).toContain("超时");
   });
 });
 
@@ -339,9 +576,10 @@ describe("accumulated sender suggestions and scope isolation", () => {
     expect(afterStaleSameScope).toEqual(conv2Suggestions);
   });
 
-  it("updates or clears only sender_username while preserving keyword, base_type, and date range", () => {
+  it("updates or clears only sender_username while preserving keyword, content_regex, base_type, and date range", () => {
     const initial = {
       q: "工单异常",
+      content_regex: "P[01]-\\d+",
       sender_username: "wxid_alice",
       base_type: "1",
       start_time: "2026-12-06T09:00",
@@ -351,6 +589,7 @@ describe("accumulated sender suggestions and scope isolation", () => {
     const switched = updateDraftSenderUsername(initial, "wxid_bob");
     expect(switched).toEqual({
       q: "工单异常",
+      content_regex: "P[01]-\\d+",
       sender_username: "wxid_bob",
       base_type: "1",
       start_time: "2026-12-06T09:00",
@@ -361,6 +600,7 @@ describe("accumulated sender suggestions and scope isolation", () => {
     const cleared = updateDraftSenderUsername(switched, "");
     expect(cleared).toEqual({
       q: "工单异常",
+      content_regex: "P[01]-\\d+",
       sender_username: "",
       base_type: "1",
       start_time: "2026-12-06T09:00",
@@ -373,6 +613,7 @@ describe("accumulated sender suggestions and scope isolation", () => {
       ok: true,
       filters: {
         q: "工单异常",
+        content_regex: "P[01]-\\d+",
         sender_username: "wxid_unloaded_exact_999",
         base_type: 1,
         start_time: "2026-12-06T09:00:00+08:00",

@@ -7,6 +7,7 @@ from typing import Iterator
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import get_settings
@@ -120,8 +121,16 @@ def try_advisory_session(key: str) -> Iterator[tuple[Session | None, bool]]:
 
 
 def get_db() -> Iterator[Session]:
-    with session_scope() as session:
-        yield session
+    try:
+        with session_scope() as session:
+            yield session
+    except DBAPIError as exc:
+        from ..services.message_visibility import regex_http_error
+
+        error = regex_http_error(exc)
+        if error is not None:
+            raise error from exc
+        raise
 
 
 def reset_engine() -> None:

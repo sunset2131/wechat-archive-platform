@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertCircle, Check, ChevronDown, Clock, Users, X } from "lucide-vue-next";
+import { AlertCircle, Check, ChevronDown, Clock, Regex, Users, X } from "lucide-vue-next";
 import { senderAvatarClass } from "../chat";
 import { validateDateTimeInZone } from "../dateTimePicker";
 import {
+  CONTENT_REGEX_MAX_LENGTH,
   CUSTOM_BASE_TYPE_SENTINEL,
   MESSAGE_BASE_TYPE_OPTIONS,
+  countCodePoints,
   findSenderSuggestionIndex,
   isPresetBaseType,
   nextSenderSuggestionIndex,
   resolveSenderMenuKeyAction,
   updateDraftSenderUsername,
+  validateFilterContentRegex,
   type MessageFilterDraft,
   type SenderMenuKeySource,
   type SenderSuggestion,
@@ -90,7 +93,25 @@ const liveRangeError = computed(() => {
   return "";
 });
 
-const effectiveValidationError = computed(() => props.validationError || liveRangeError.value);
+const regexValue = computed(() => props.modelValue.content_regex ?? "");
+const regexLength = computed(() => countCodePoints(regexValue.value));
+const regexOverLimit = computed(() => regexLength.value > CONTENT_REGEX_MAX_LENGTH);
+const liveRegexError = computed(() => {
+  const result = validateFilterContentRegex(regexValue.value);
+  return result.ok ? "" : result.error;
+});
+const regexHintId = computed(() => `${props.idPrefix}-content-regex-hint`);
+const regexInputRef = ref<HTMLInputElement | null>(null);
+
+const effectiveValidationError = computed(
+  () => props.validationError || liveRegexError.value || liveRangeError.value,
+);
+
+function clearRegexOnly() {
+  if (props.disabled) return;
+  updateField("content_regex", "");
+  regexInputRef.value?.focus({ preventScroll: true });
+}
 
 function updateField<K extends keyof MessageFilterDraft>(key: K, value: MessageFilterDraft[K]) {
   emit("update:modelValue", {
@@ -530,6 +551,63 @@ onBeforeUnmount(() => {
           />
         </div>
       </div>
+    </div>
+
+    <!-- Row 1.5: Temporary PostgreSQL Regex Filter -->
+    <div class="min-w-0 space-y-1">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label
+          :for="`${idPrefix}-content-regex`"
+          class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-on-surface-variant"
+        >
+          <Regex class="h-3.5 w-3.5 text-primary" />
+          临时正则筛选（PostgreSQL <code class="font-mono">~*</code>，忽略大小写）
+        </label>
+        <span
+          class="tabular font-mono text-[10.5px]"
+          :class="regexOverLimit ? 'font-bold text-error' : 'text-on-surface-variant/85'"
+        >
+          {{ regexLength }} / {{ CONTENT_REGEX_MAX_LENGTH }}
+        </span>
+      </div>
+      <div
+        class="flex min-w-0 items-center gap-1 rounded-[12px] border bg-surface-lowest pl-3 pr-1.5 transition-all duration-150"
+        :class="[
+          disabled
+            ? 'cursor-not-allowed border-outline/40 bg-surface-container/60 opacity-60'
+            : liveRegexError
+              ? 'border-error ring-2 ring-error/20'
+              : 'border-outline/60 hover:border-on-surface/50 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20',
+        ]"
+      >
+        <input
+          :id="`${idPrefix}-content-regex`"
+          ref="regexInputRef"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          class="min-w-0 flex-1 bg-transparent py-2 font-mono text-[13px] text-on-surface placeholder:font-sans placeholder:text-on-surface-variant/60 outline-none disabled:cursor-not-allowed"
+          :value="regexValue"
+          :disabled="disabled"
+          :aria-invalid="liveRegexError ? 'true' : undefined"
+          :aria-describedby="regexHintId"
+          placeholder="留空不限，例如：(告警|故障).*P[01] 或 [[:digit:]]{4}"
+          @input="updateField('content_regex', ($event.target as HTMLInputElement).value)"
+        />
+        <button
+          v-if="regexValue && !disabled"
+          type="button"
+          class="md-icon-btn h-6 w-6"
+          aria-label="清除正则筛选条件"
+          title="清除正则筛选条件"
+          @click="clearRegexOnly"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <p :id="regexHintId" class="break-words text-[11px] leading-snug text-on-surface-variant/85">
+        仅匹配 <code class="font-mono">content_text</code>，与其他条件及已启用通道规则按 AND 取交集（只会进一步缩小结果范围）；语法由 PostgreSQL 后端校验，拒绝 NUL 字符。
+      </p>
     </div>
 
     <!-- Row 2: Explicit Timezone Time Range -->

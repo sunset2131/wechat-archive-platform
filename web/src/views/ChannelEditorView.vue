@@ -7,7 +7,9 @@ import {
   CalendarClock,
   Check,
   Globe2,
+  Info,
   RefreshCw,
+  Regex,
   Save,
   Search,
   Server,
@@ -16,6 +18,13 @@ import {
 } from "lucide-vue-next";
 import { api } from "../api";
 import { parseDirectTimeInput } from "../dateTimePicker";
+import {
+  CONTENT_REGEX_MAX_LENGTH,
+  countCodePoints,
+  formatChannelSaveError,
+  hasNulCharacter,
+  validateChannelContentRegex,
+} from "../messageFilters";
 import { closeAllTransientOverlays } from "../modal";
 import { clearElementInert, markElementInert } from "../motion";
 import type { Account, Channel, Conversation } from "../types";
@@ -54,6 +63,7 @@ const pageSize = 200;
 const saving = ref(false);
 const syncing = ref(false);
 const error = ref("");
+const regexError = ref("");
 const created = ref<Channel | null>(null);
 const originalPort = ref<number | null>(null);
 const dedicatedEnabled = ref(false);
@@ -70,7 +80,33 @@ const form = reactive({
   timezone: "Asia/Shanghai",
   enabled: false,
   share_main_port: true,
+  content_regex_enabled: false,
+  content_regex: "",
   conversation_ids: [] as number[],
+});
+
+const regexLength = computed(() => countCodePoints(form.content_regex));
+const regexOverLimit = computed(() => regexLength.value > CONTENT_REGEX_MAX_LENGTH);
+const regexHasNul = computed(() => hasNulCharacter(form.content_regex));
+const regexHasContent = computed(() => form.content_regex.trim().length > 0);
+const liveRegexBoundError = computed(() => {
+  if (regexHasNul.value) return "正则表达式包含无效空字符（NUL）";
+  if (regexOverLimit.value) {
+    return `正则表达式最长支持 ${CONTENT_REGEX_MAX_LENGTH} 个字符（当前 ${regexLength.value} 个）`;
+  }
+  return "";
+});
+const effectiveRegexError = computed(() => regexError.value || liveRegexBoundError.value);
+const channelRegexStatus = computed(() => {
+  if (form.content_regex_enabled) {
+    return regexHasContent.value
+      ? { label: "已启用 · 仅读取时过滤", tone: "active" as const }
+      : { label: "已开启 · 待填写规则", tone: "pending" as const };
+  }
+  if (regexHasContent.value) {
+    return { label: "已保存 · 当前未生效", tone: "saved" as const };
+  }
+  return { label: "未启用 · 显示全部消息", tone: "off" as const };
 });
 
 const weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"];
@@ -215,6 +251,8 @@ async function load() {
       form.timezone = channel.timezone;
       form.enabled = channel.enabled;
       form.share_main_port = channel.share_main_port;
+      form.content_regex_enabled = Boolean(channel.content_regex_enabled);
+      form.content_regex = channel.content_regex ?? "";
       originalPort.value = channel.api_port;
       dedicatedEnabled.value = channel.api_port != null;
       dedicatedPort.value = channel.api_port ?? "";
@@ -264,6 +302,12 @@ function onAccountChange() {
 watch(query, scheduleSearch);
 watch(kind, scheduleSearch);
 watch(
+  [() => form.content_regex_enabled, () => form.content_regex],
+  () => {
+    if (regexError.value) regexError.value = "";
+  },
+);
+watch(
   channelId,
   () => {
     closeAllTransientOverlays({ restoreFocus: false });
@@ -281,6 +325,8 @@ watch(
       timezone: "Asia/Shanghai",
       enabled: false,
       share_main_port: true,
+      content_regex_enabled: false,
+      content_regex: "",
       conversation_ids: [],
     });
     selected.value = new Set();
@@ -292,6 +338,7 @@ watch(
     query.value = "";
     kind.value = "all";
     error.value = "";
+    regexError.value = "";
     listError.value = "";
     listLoading.value = false;
     loaded.value = false;
@@ -337,6 +384,7 @@ async function syncContacts() {
 
 async function save() {
   error.value = "";
+  regexError.value = "";
   if (!form.name.trim() || !form.account_id) {
     error.value = "请填写通道名称并选择微信账号";
     return;
@@ -365,6 +413,15 @@ async function save() {
     error.value = "每日时间段的开始与结束必须同时填写或同时留空";
     return;
   }
+  const regexValidation = validateChannelContentRegex({
+    enabled: form.content_regex_enabled,
+    pattern: form.content_regex,
+  });
+  if (!regexValidation.ok) {
+    regexError.value = regexValidation.error;
+    error.value = regexValidation.error;
+    return;
+  }
   if (!form.share_main_port && !dedicatedEnabled.value) {
     error.value = "请至少启用「主端口共享」或「独立端口」中的一种接入方式";
     return;
@@ -390,6 +447,8 @@ async function save() {
     ...form,
     window_start: normalizedWinStart || null,
     window_end: normalizedWinEnd || null,
+    content_regex_enabled: form.content_regex_enabled,
+    content_regex: regexValidation.value,
     conversation_ids: Array.from(selected.value),
   };
   if (dedicatedEnabled.value) {
@@ -419,7 +478,11 @@ async function save() {
       created.value = result;
     }
   } catch (e) {
-    error.value = (e as Error).message;
+    const formatted = formatChannelSaveError(e);
+    error.value = formatted.message;
+    if (formatted.isRegexRelated) {
+      regexError.value = formatted.message;
+    }
   } finally {
     saving.value = false;
   }
@@ -690,7 +753,137 @@ async function closeCreated() {
           </div>
         </section>
 
-        <!-- Section 3: Read-only Access Topology -->
+        <!-- Section 3: Message Visibility Regex Rule -->
+        <section class="md-card space-y-4 p-5 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
+                <Regex class="h-4 w-4" />
+              </div>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="md-title-md text-on-surface">消息可见性规则（可选）</h2>
+                  <span
+                    class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    :class="
+                      channelRegexStatus.tone === 'active'
+                        ? 'bg-primary-container text-on-primary-container'
+                        : channelRegexStatus.tone === 'pending'
+                          ? 'bg-warning-container text-on-warning-container'
+                          : channelRegexStatus.tone === 'saved'
+                            ? 'bg-secondary-container text-on-secondary-container'
+                            : 'bg-surface-container text-on-surface-variant'
+                    "
+                  >
+                    {{ channelRegexStatus.label }}
+                  </span>
+                </div>
+                <p class="md-body-sm mt-0.5 text-on-surface-variant">
+                  仅在读取时按 PostgreSQL 正则（<code class="font-mono">~*</code>）过滤 <code class="font-mono">content_text</code>；全白名单消息仍照常完整归档入库
+                </p>
+              </div>
+            </div>
+            <MdSwitch
+              v-model="form.content_regex_enabled"
+              aria-label="启用通道消息可见性规则"
+            />
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label for="ch-content-regex" class="md-label-md text-on-surface-variant">
+                PostgreSQL 正则表达式（大小写不敏感，最多 {{ CONTENT_REGEX_MAX_LENGTH }} 字符）
+              </label>
+              <div class="flex items-center gap-2">
+                <button
+                  v-if="form.content_regex"
+                  type="button"
+                  class="text-[11.5px] font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  @click="form.content_regex = ''"
+                >
+                  清空规则
+                </button>
+                <span
+                  class="tabular font-mono text-[11px]"
+                  :class="regexOverLimit ? 'font-bold text-error' : 'text-on-surface-variant'"
+                >
+                  {{ regexLength }} / {{ CONTENT_REGEX_MAX_LENGTH }}
+                </span>
+              </div>
+            </div>
+
+            <textarea
+              id="ch-content-regex"
+              v-model="form.content_regex"
+              rows="2"
+              autocomplete="off"
+              spellcheck="false"
+              class="md-input-sm min-h-[68px] resize-y font-mono text-[13px] leading-relaxed transition-[border-color,box-shadow] duration-150"
+              :class="effectiveRegexError ? '!border-error focus:!border-error focus:!ring-error/20' : ''"
+              :aria-invalid="effectiveRegexError ? 'true' : undefined"
+              :aria-describedby="effectiveRegexError ? 'ch-content-regex-error ch-content-regex-hint' : 'ch-content-regex-hint'"
+              placeholder="例如：(告警|故障|ERROR).*P[01] 或 [[:digit:]]{4}-工单，留空表示不限制"
+            />
+
+            <p id="ch-content-regex-hint" class="text-[11.5px] leading-relaxed text-on-surface-variant">
+              语法由 PostgreSQL 后端在保存时验证（支持 <code class="font-mono">[[:digit:]]</code> 等 PostgreSQL 语法），拒绝 NUL 字符。开启时规则必须非空；关闭时可保留规则文本供后续随时启用。
+            </p>
+          </div>
+
+          <!-- Inline Validation / Server Error -->
+          <div
+            v-if="effectiveRegexError"
+            id="ch-content-regex-error"
+            role="alert"
+            class="flex items-start gap-2 rounded-[14px] bg-error-container px-3.5 py-2.5 text-[12px] font-medium text-on-error-container"
+          >
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{{ effectiveRegexError }}</span>
+          </div>
+
+          <!-- Dynamic Visibility Scope Notice -->
+          <div
+            v-else-if="form.content_regex_enabled && regexHasContent"
+            class="flex items-start gap-2.5 rounded-[16px] bg-primary-container/55 px-3.5 py-2.5 text-[12px] leading-relaxed text-on-primary-container"
+          >
+            <Info class="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              <strong>规则生效说明：</strong>保存后，网页阅读、管理 API、主端口/独立端口通道 API、Reader API、范围导出、媒体读取与 PostgreSQL 通道只读视图都将仅展示匹配该正则的消息；白名单内未匹配消息依然正常采集归档，关闭上方开关即可立即恢复查看全部历史消息。
+            </span>
+          </div>
+
+          <div
+            v-else-if="form.content_regex_enabled && !regexHasContent"
+            class="flex items-start gap-2.5 rounded-[16px] bg-warning-container/80 px-3.5 py-2.5 text-[12px] leading-relaxed text-on-warning-container"
+          >
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              已打开可见性规则开关，请在上方填写非空正则表达式后再保存；若暂不限制可见消息，请先关闭开关。
+            </span>
+          </div>
+
+          <div
+            v-else-if="regexHasContent"
+            class="flex items-start gap-2.5 rounded-[16px] bg-surface-low px-3.5 py-2.5 text-[12px] leading-relaxed text-on-surface-variant"
+          >
+            <Info class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span>
+              规则文本已填写但开关处于关闭状态：保存后会保留此规则供稍后启用，但不会过滤网页、API、导出、媒体或只读视图中的任何归档消息。
+            </span>
+          </div>
+
+          <div
+            v-else
+            class="flex items-start gap-2.5 rounded-[16px] bg-surface-low px-3.5 py-2.5 text-[12px] leading-relaxed text-on-surface-variant"
+          >
+            <Info class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span>
+              默认关闭，所有白名单会话的归档消息均完整可见；需要按格式只暴露告警、工单等子集时，可填写正则并打开开关。
+            </span>
+          </div>
+        </section>
+
+        <!-- Section 4: Read-only Access Topology -->
         <section class="md-card space-y-3.5 p-5 sm:p-6">
           <div>
             <h2 class="md-title-md text-on-surface">只读 API 接入方式</h2>

@@ -50,6 +50,31 @@ export function extractApiErrorDetail(payload: unknown, fallback: string): strin
   return fallback;
 }
 
+const GENERIC_HTTP_STATUS_TEXT_RE =
+  /^(?:HTTP\s+\d{3}|Unprocessable\s+(?:Entity|Content)|Gateway\s+Time-?out|Bad\s+Request|Conflict|Internal\s+Server\s+Error)$/i;
+
+export function isGenericHttpStatusMessage(message: string, status?: number): boolean {
+  const trimmed = message.trim();
+  if (!trimmed) return true;
+  if (status !== undefined && trimmed.toUpperCase() === `HTTP ${status}`) return true;
+  return GENERIC_HTTP_STATUS_TEXT_RE.test(trimmed);
+}
+
+export function extractApiErrorMessage(error: unknown): {
+  status: number | undefined;
+  rawMessage: string;
+  hasSpecificMessage: boolean;
+} {
+  const apiError = error as ApiError | undefined;
+  const status = typeof apiError?.status === "number" ? apiError.status : undefined;
+  const rawMessage =
+    typeof apiError?.message === "string" && apiError.message.trim()
+      ? apiError.message.trim()
+      : "";
+  const hasSpecificMessage = Boolean(rawMessage && !isGenericHttpStatusMessage(rawMessage, status));
+  return { status, rawMessage, hasSpecificMessage };
+}
+
 export function parseContentDispositionFilename(header: string | null | undefined): string | null {
   if (!header) return null;
 

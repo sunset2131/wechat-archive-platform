@@ -86,7 +86,9 @@ def _create_views(db: Session, channel_id: int, schema: str) -> None:
               ON conv.id = m.conversation_id AND conv.account_id = m.account_id
             JOIN public.channel_sources cs
               ON cs.conversation_id = m.conversation_id AND cs.account_id = m.account_id
+            JOIN public.channels c ON c.id = cs.channel_id
             WHERE cs.channel_id = {int(channel_id)}
+              AND (NOT c.content_regex_enabled OR m.content_text ~* c.content_regex)
             """
         )
     )
@@ -114,7 +116,9 @@ def _create_views(db: Session, channel_id: int, schema: str) -> None:
             JOIN public.channel_sources cs
               ON cs.conversation_id = m.conversation_id AND cs.account_id = m.account_id
             LEFT JOIN public.media_assets ma ON ma.id = mm.asset_id
+            JOIN public.channels c ON c.id = cs.channel_id
             WHERE cs.channel_id = {int(channel_id)}
+              AND (NOT c.content_regex_enabled OR m.content_text ~* c.content_regex)
             """
         )
     )

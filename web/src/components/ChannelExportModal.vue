@@ -15,6 +15,7 @@ import {
   Loader2,
   Radio,
   RefreshCw,
+  Regex,
   RotateCcw,
   Search,
   X,
@@ -34,7 +35,9 @@ import {
   cloneFilterDraft,
   countActiveMessageFilters,
   createEmptyFilterDraft,
+  getActiveChannelContentRegex,
   hasActiveMessageFilters,
+  serializeChannelVisibilityRule,
   type MessageFilterDraft,
 } from "../messageFilters";
 import { useIsDesktop } from "../modal";
@@ -122,14 +125,18 @@ const builtPayload = computed(() =>
   }),
 );
 
+const channelRuleSignature = computed(() => serializeChannelVisibilityRule(props.channel));
+
 const currentPayloadKey = computed(() =>
   builtPayload.value.ok
     ? serializeExportPayload(builtPayload.value.payload)
     : `invalid:${builtPayload.value.error}`,
 );
 
+const currentPreviewKey = computed(() => `${channelRuleSignature.value}|${currentPayloadKey.value}`);
+
 const freshPreview = computed(() =>
-  preview.value && previewPayloadKey.value === currentPayloadKey.value ? preview.value : null,
+  preview.value && previewPayloadKey.value === currentPreviewKey.value ? preview.value : null,
 );
 
 const previewSummary = computed(() =>
@@ -150,6 +157,7 @@ const canDownload = computed(() => {
 });
 
 const hasInheritedFilters = computed(() => inheritedFilterCount.value > 0);
+const activeChannelRule = computed(() => getActiveChannelContentRegex(props.channel));
 const draftDiffersFromInherited = computed(
   () =>
     hasInheritedFilters.value &&
@@ -203,6 +211,43 @@ function initializeFromContext() {
   downloadSuccessFilename.value = "";
 }
 
+function invalidatePreviewAndDownload(reason: "payload" | "rule") {
+  const hadInFlightPreview = Boolean(previewLoading.value || previewAbort);
+  previewToken += 1;
+  if (previewAbort) {
+    previewAbort.abort();
+    previewAbort = null;
+  }
+  previewLoading.value = false;
+
+  if (preview.value !== null || (reason === "rule" && hadInFlightPreview)) {
+    preview.value = null;
+    previewPayloadKey.value = "";
+    previewDirty.value = true;
+  } else if (previewPayloadKey.value) {
+    previewPayloadKey.value = "";
+  }
+  previewError.value = "";
+
+  const hadInFlightDownload = Boolean(downloading.value || downloadAbort);
+  downloadToken += 1;
+  if (downloadAbort) {
+    downloadAbort.abort();
+    downloadAbort = null;
+  }
+  downloading.value = false;
+  if (hadInFlightDownload) {
+    downloadNotice.value =
+      reason === "rule"
+        ? "通道可见性规则已变更，已取消先前的下载请求，请重新确认后导出。"
+        : "筛选条件或导出选项已变更，已取消先前的下载请求，请重新确认后导出。";
+  } else {
+    downloadNotice.value = "";
+  }
+  downloadError.value = "";
+  downloadSuccessFilename.value = "";
+}
+
 watch(
   () => props.open,
   (isOpen) => {
@@ -216,43 +261,30 @@ watch(
 );
 
 watch(
-  () => props.channel?.id,
-  () => {
+  [() => props.channel?.id, channelRuleSignature] as const,
+  ([nextChannelId], prev) => {
+    const channelChanged = !prev || prev[0] !== nextChannelId;
+    if (channelChanged) {
+      if (props.open) {
+        initializeFromContext();
+      } else {
+        abortInFlightRequests();
+      }
+      return;
+    }
     if (props.open) {
-      initializeFromContext();
+      invalidatePreviewAndDownload("rule");
     } else {
       abortInFlightRequests();
+      preview.value = null;
+      previewPayloadKey.value = "";
     }
   },
 );
 
 watch(currentPayloadKey, () => {
   if (!props.open) return;
-
-  if (previewLoading.value || previewAbort) {
-    previewToken += 1;
-    previewAbort?.abort();
-    previewAbort = null;
-    previewLoading.value = false;
-  }
-  if (preview.value !== null) {
-    preview.value = null;
-    previewPayloadKey.value = "";
-    previewDirty.value = true;
-  }
-  previewError.value = "";
-
-  if (downloading.value || downloadAbort) {
-    downloadToken += 1;
-    downloadAbort?.abort();
-    downloadAbort = null;
-    downloading.value = false;
-    downloadNotice.value = "筛选条件或导出选项已变更，已取消先前的下载请求，请重新确认后导出。";
-  } else {
-    downloadNotice.value = "";
-  }
-  downloadError.value = "";
-  downloadSuccessFilename.value = "";
+  invalidatePreviewAndDownload("payload");
 });
 
 function toggleSource(source: ChannelSourceItem) {
@@ -315,6 +347,8 @@ async function runPreview() {
   const channelId = props.channel.id;
   const payload = built.payload;
   const payloadKey = serializeExportPayload(payload);
+  const ruleSignature = channelRuleSignature.value;
+  const previewKey = `${ruleSignature}|${payloadKey}`;
   const token = ++previewToken;
   previewAbort?.abort();
   const controller = new AbortController();
@@ -337,18 +371,20 @@ async function runPreview() {
       token !== previewToken ||
       !props.open ||
       props.channel?.id !== channelId ||
+      channelRuleSignature.value !== ruleSignature ||
       currentPayloadKey.value !== payloadKey
     ) {
       return;
     }
     preview.value = result;
-    previewPayloadKey.value = payloadKey;
+    previewPayloadKey.value = previewKey;
   } catch (e) {
     if (
       controller.signal.aborted ||
       token !== previewToken ||
       !props.open ||
       props.channel?.id !== channelId ||
+      channelRuleSignature.value !== ruleSignature ||
       currentPayloadKey.value !== payloadKey
     ) {
       return;
@@ -381,6 +417,7 @@ async function runDownload() {
   const channel = props.channel;
   const payload = built.payload;
   const payloadKey = serializeExportPayload(payload);
+  const ruleSignature = channelRuleSignature.value;
   const token = ++downloadToken;
   downloadAbort?.abort();
   const controller = new AbortController();
@@ -412,6 +449,7 @@ async function runDownload() {
       token !== downloadToken ||
       !props.open ||
       props.channel?.id !== channel.id ||
+      channelRuleSignature.value !== ruleSignature ||
       currentPayloadKey.value !== payloadKey
     ) {
       return;
@@ -425,6 +463,7 @@ async function runDownload() {
       token !== downloadToken ||
       !props.open ||
       props.channel?.id !== channel.id ||
+      channelRuleSignature.value !== ruleSignature ||
       currentPayloadKey.value !== payloadKey
     ) {
       return;
@@ -704,6 +743,28 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <!-- Active Channel Visibility Rule Callout -->
+          <div
+            v-if="activeChannelRule"
+            data-testid="export-channel-rule-banner"
+            class="mb-3.5 flex items-start gap-2.5 rounded-[14px] border border-primary/15 bg-primary-container/50 px-3.5 py-2.5 text-[12px] text-on-primary-container"
+          >
+            <Regex class="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold">已启用通道可见性规则：</span>
+                <code
+                  class="max-w-full break-all rounded-full bg-surface-lowest/90 px-2.5 py-0.5 font-mono text-[11px] font-medium text-on-surface shadow-m3-1"
+                >
+                  {{ activeChannelRule }}
+                </code>
+              </div>
+              <p class="text-[11.5px] leading-relaxed opacity-90">
+                本次导出自动遵守此通道规则，下方临时正则与其他筛选条件会与其按 AND 取交集，只会进一步缩小导出范围。
+              </p>
+            </div>
+          </div>
+
           <!-- Inherited Archive Filter Callout -->
           <div
             v-if="hasInheritedFilters"
@@ -863,7 +924,7 @@ onUnmounted(() => {
             class="flex items-center gap-2.5 rounded-[16px] bg-surface-container px-4 py-3 text-[12px] text-on-surface-variant"
           >
             <Info class="h-4 w-4 shrink-0 text-primary" />
-            <span>导出范围或筛选条件已变更，旧预览结果已清除，请重新点击「预览范围」确认最新条数。</span>
+            <span>导出范围、筛选条件或通道可见性规则已变更，旧预览结果已清除，请重新点击「预览范围」确认最新条数。</span>
           </div>
 
           <!-- Download Notice (e.g. cancelled due to filter change) -->
