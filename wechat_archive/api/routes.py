@@ -879,6 +879,19 @@ def start_media_backfill(
 
 
 def _set_backfill_state(channel_id: int, state: str, db: Session) -> MediaBackfillOut:
+    if state == "pending":
+        db.execute(
+            text(
+                "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
+            )
+        )
+        active_warmup = db.scalar(
+            select(MediaWarmupJob.id).where(
+                MediaWarmupJob.status.in_(("pending", "running"))
+            )
+        )
+        if active_warmup:
+            raise HTTPException(status_code=409, detail="an image warm-up is active")
     job = db.scalar(
         select(MediaBackfill)
         .where(

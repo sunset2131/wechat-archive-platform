@@ -131,6 +131,52 @@ def test_sweep_matches_local_file_by_md5(tmp_path: Path, monkeypatch):
     assert result.decoded_files == 1
 
 
+def test_sweep_counts_each_message_sharing_a_matched_image(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    import wechat_archive.media_warmup.sweep as media_sweep
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
+    monkeypatch.setenv("ARCHIVE_ADMIN_PASSWORD", "another-secure-password")
+    monkeypatch.setenv("ARCHIVE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("WECHAT_CLI_HOME", str(tmp_path / "home"))
+
+    jpeg = b"\xff\xd8\xff\xe0a-shared-image"
+    digest = hashlib.md5(jpeg).hexdigest()
+    db_root = tmp_path / "db_storage"
+    image_dir = db_root.parent / "msg" / "attach" / "talker" / "2026-07" / "Img"
+    image_dir.mkdir(parents=True)
+    (image_dir / "shared.dat").write_bytes(jpeg)
+    account = Account(wxid="wxid_test", db_dir=str(db_root))
+    messages = [
+        Message(id=1, account_id=1, conversation_id=1, base_type=3),
+        Message(id=2, account_id=1, conversation_id=1, base_type=3),
+    ]
+    saved_messages = []
+    monkeypatch.setattr(
+        media_sweep,
+        "decode_image",
+        lambda *args, **kwargs: SimpleNamespace(status="available", data=jpeg),
+    )
+    monkeypatch.setattr(
+        media_sweep,
+        "_save_decoded",
+        lambda _db, message, *_args: saved_messages.append(message.id),
+    )
+
+    result = sweep_missing(
+        _FakeDb(messages),
+        account,
+        [_target(digest, message_id=1), _target(digest, message_id=2)],
+        apply=True,
+    )
+
+    assert result.matched == [digest]
+    assert result.matched_messages == 2
+    assert saved_messages == [1, 2]
+
+
 def test_sweep_ignores_non_matching_file(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")

@@ -54,6 +54,7 @@ class SweepResult:
     scanned_files: int = 0
     decoded_files: int = 0
     matched: list[str] = None  # type: ignore[assignment]
+    matched_messages: int = 0
     skipped_large: int = 0
 
     def __post_init__(self) -> None:
@@ -256,6 +257,7 @@ def sweep_missing(
                 if message is None:
                     continue
                 _save_decoded(db, message, "original", decoded)
+                result.matched_messages += 1
                 logger.info("本地扫描补回图片：消息 %s", message.id)
             if matches:
                 db.commit()

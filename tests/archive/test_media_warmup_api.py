@@ -261,7 +261,27 @@ def test_media_warmup_and_backfill_are_mutually_exclusive(db, client):
         headers=headers,
     )
     assert blocked_backfill.status_code == 409
+    paused_backfill = MediaBackfill(
+        channel_id=channel.id,
+        status="paused",
+        retry_failed=False,
+        whitelist_version=1,
+    )
+    db.add(paused_backfill)
+    db.commit()
+    blocked_resume = client.post(
+        f"/api/v1/channels/{channel.id}/media-backfill/resume", headers=headers
+    )
+    assert blocked_resume.status_code == 409
+
     client.post(f"/api/v1/channels/{channel.id}/media-warmup/stop", headers=headers)
+    resumed = client.post(
+        f"/api/v1/channels/{channel.id}/media-backfill/resume", headers=headers
+    )
+    assert resumed.status_code == 200, resumed.text
+    db.refresh(paused_backfill)
+    paused_backfill.status = "completed"
+    db.commit()
 
 
 def test_stop_cancels_a_watch_waiting_for_next_pass(db, client):
@@ -433,7 +453,10 @@ def test_claim_waits_for_next_pass_at(db):
         current.status = "cancelled"
 
 
-def test_watch_pass_rearms_and_releases_the_worker(db):
+def test_watch_pass_rearms_and_scans_incrementally(db, monkeypatch):
+    from types import SimpleNamespace
+
+    import wechat_archive.worker.media_warmup as warmup_worker
     from wechat_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
 
     channel = _seed_pending_image(db)
@@ -447,6 +470,19 @@ def test_watch_pass_rearms_and_releases_the_worker(db):
     )
     db.add(job)
     db.commit()
+    scan_since = []
+
+    def scan(_session, _account, _targets, **kwargs):
+        scan_since.append(kwargs["since"])
+        return SimpleNamespace(
+            scanned_files=0,
+            decoded_files=0,
+            matched=[],
+            matched_messages=0,
+        )
+
+    monkeypatch.setattr(warmup_worker, "ensure_xor_key", lambda *_args: None)
+    monkeypatch.setattr(warmup_worker, "sweep_missing", scan)
     with session_scope() as session:
         assert claim_media_warmup(session, "worker-watch") == job.id
     execute_media_warmup(job.id, "worker-watch")
@@ -456,4 +492,15 @@ def test_watch_pass_rearms_and_releases_the_worker(db):
         assert current.worker_id is None
         assert current.lease_expires_at is None
         assert current.next_pass_at is not None
+        assert current.last_scan_at is not None
+        current.next_pass_at = datetime.now(timezone.utc)
+    with session_scope() as session:
+        assert claim_media_warmup(session, "worker-watch-2") == job.id
+    execute_media_warmup(job.id, "worker-watch-2")
+    with session_scope() as session:
+        current = session.get(MediaWarmupJob, job.id)
+        assert current.status == "pending"
         current.status = "cancelled"
+
+    assert scan_since[0] is None
+    assert scan_since[1] is not None

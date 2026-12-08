@@ -125,6 +125,7 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
             mode = job.mode
             minutes = job.minutes
             started_at = job.started_at or datetime.now(timezone.utc)
+            last_scan_at = job.last_scan_at
             channel = db.get(Channel, channel_id)
             if channel is None:
                 _finish(job_id, worker_id, "failed", "通道不存在")
@@ -143,7 +144,6 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
             for username in usernames
         }
         deadline = started_at + timedelta(minutes=minutes)
-        first_pass = True
 
         while True:
             if _should_stop(job_id, worker_id, stopping):
@@ -182,7 +182,12 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                 return
 
             scanned = decoded = matched = 0
-            since = None if first_pass else started_at.timestamp() - 5
+            since = (
+                last_scan_at.timestamp() - 5
+                if mode == "watch" and last_scan_at is not None
+                else None
+            )
+            pass_started_at = datetime.now(timezone.utc)
             for wxid, targets in _group_by_account(plan.targets).items():
                 if _should_stop(job_id, worker_id, stopping):
                     _finish(job_id, worker_id, "cancelled")
@@ -227,7 +232,7 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                                 )
                                 scanned += result.scanned_files
                                 decoded += result.decoded_files
-                                matched += len(result.matched)
+                                matched += result.matched_messages
                                 if not _renew(job_id, worker_id):
                                     raise OwnershipLost("task ownership lost")
                             break
@@ -244,9 +249,8 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                         "另一个图片补采进程正在运行，请稍后重试",
                     )
                     return
-            first_pass = False
             with session_scope() as db:
-                updated = db.execute(
+                update_job = (
                     update(MediaWarmupJob)
                     .where(
                         MediaWarmupJob.id == job_id,
@@ -263,6 +267,9 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                         lease_expires_at=datetime.now(timezone.utc) + LEASE,
                     )
                 )
+                if mode == "watch":
+                    update_job = update_job.values(last_scan_at=pass_started_at)
+                updated = db.execute(update_job)
                 if not updated.rowcount:
                     raise OwnershipLost("task ownership lost")
 
