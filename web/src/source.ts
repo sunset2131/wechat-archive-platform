@@ -133,7 +133,7 @@ export interface MetadataSyncResult {
   /** WeChat-shaped response. */
   contacts?: number;
   conversations?: number;
-  /** Mobile Office sync response (wechat_archive.services.mobile_office_accounts). */
+  /** Mobile Office sync response (wechat_mobile_office_archive.services.mobile_office_accounts). */
   groups?: number;
   contacts_added_or_updated?: number;
   conversations_added_or_updated?: number;

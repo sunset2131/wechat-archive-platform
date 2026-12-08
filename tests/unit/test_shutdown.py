@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import Mock
 
-from wechat_archive.__main__ import _stop_worker
+from wechat_mobile_office_archive.__main__ import _stop_worker
 
 
 def test_stop_worker_exits_after_graceful_stop():

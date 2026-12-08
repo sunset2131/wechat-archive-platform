@@ -11,11 +11,11 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from wechat_archive.archive.media import process_temp_image_candidate
-from wechat_archive.archive.temp_media import index_temp_images
-from wechat_archive.collector.media import store_asset
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.archive.media import process_temp_image_candidate
+from wechat_mobile_office_archive.archive.temp_media import index_temp_images
+from wechat_mobile_office_archive.collector.media import store_asset
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import (
     Account,
     Channel,
     ChannelSource,
@@ -25,8 +25,8 @@ from wechat_archive.db.models import (
     Message,
     MessageMedia,
 )
-from wechat_archive.worker.media_backfill import claim_media_backfill, execute_media_backfill
-from wechat_archive.worker.media_temp_scan import reset_temp_media_scan_state, scan_temp_media_once
+from wechat_mobile_office_archive.worker.media_backfill import claim_media_backfill, execute_media_backfill
+from wechat_mobile_office_archive.worker.media_temp_scan import reset_temp_media_scan_state, scan_temp_media_once
 
 
 def _login(client):

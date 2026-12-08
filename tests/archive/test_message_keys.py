@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from wechat_archive.collector.reader import find_archive_msg_db_keys
+from wechat_mobile_office_archive.collector.reader import find_archive_msg_db_keys
 
 
 def test_find_archive_msg_db_keys_excludes_biz_and_fts():

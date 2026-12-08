@@ -7,9 +7,9 @@ import uuid
 
 from sqlalchemy import update
 
-from wechat_archive.api.channel_ports import ChannelPortManager
-from wechat_archive.db.models import Account, Channel
-from wechat_archive.security import generate_token, hash_token
+from wechat_mobile_office_archive.api.channel_ports import ChannelPortManager
+from wechat_mobile_office_archive.db.models import Account, Channel
+from wechat_mobile_office_archive.security import generate_token, hash_token
 
 
 def _free_port() -> int:

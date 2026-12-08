@@ -98,7 +98,7 @@ export function warmupMonthLabel(month: string): string {
 const SAFE_CONVERSATION = /^[A-Za-z0-9_@.\-]+$/;
 
 export function walkCommand(conversation?: string | null): string {
-  const base = ".\\.venv311\\Scripts\\python.exe -m wechat_archive.media_warmup walk --apply";
+  const base = ".\\.venv311\\Scripts\\python.exe -m wechat_mobile_office_archive.media_warmup walk --apply";
   // The username comes from the local database; refuse to interpolate anything
   // that could break out of a shell argument.
   if (conversation && SAFE_CONVERSATION.test(conversation)) {

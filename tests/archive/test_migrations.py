@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from wechat_archive.services.bootstrap import ensure_bootstrap_data
+from wechat_mobile_office_archive.services.bootstrap import ensure_bootstrap_data
 
 
 def test_core_tables_exist(db):

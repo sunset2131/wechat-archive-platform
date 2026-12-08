@@ -306,7 +306,7 @@ def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m wechat_archive.media_warmup",
+        prog="python -m wechat_mobile_office_archive.media_warmup",
         description="本机图片补采：清单、全量扫描与引导模式（不操作微信界面）",
     )
     parser.add_argument("--log-level", default=None)

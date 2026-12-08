@@ -122,7 +122,7 @@ class Settings(BaseSettings):
         default=None, validation_alias="MOBILE_OFFICE_KEYS_FILE", repr=False,
     )
     log_dir: Path = Field(
-        default_factory=lambda: BASE_DIR / "logs",
+        default_factory=lambda: BASE_DIR / ".runtime" / "logs",
         validation_alias="ARCHIVE_LOG_DIR",
     )
     media_dir: Path = Field(

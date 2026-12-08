@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from wechat_archive.archive.metadata import MetadataStats
-from wechat_archive.archive.service import AccountPaths, CollectionStats, SourceSnapshots
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.archive.metadata import MetadataStats
+from wechat_mobile_office_archive.archive.service import AccountPaths, CollectionStats, SourceSnapshots
+from wechat_mobile_office_archive.db.models import (
     AppSetting,
     Account,
     Channel,
@@ -17,8 +17,8 @@ from wechat_archive.db.models import (
     Conversation,
     RunLog,
 )
-from wechat_archive.worker import executor
-from wechat_archive.worker.executor import execute_run
+from wechat_mobile_office_archive.worker import executor
+from wechat_mobile_office_archive.worker.executor import execute_run
 
 
 class _DummySnapshotter:

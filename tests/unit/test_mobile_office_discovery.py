@@ -1,5 +1,5 @@
-from wechat_archive.mobile_office import discovery
-from wechat_archive.mobile_office.reader import is_x64_pe_dll
+from wechat_mobile_office_archive.mobile_office import discovery
+from wechat_mobile_office_archive.mobile_office.reader import is_x64_pe_dll
 
 
 def test_state_roundtrip_uses_the_wechat_cli_home(tmp_path, monkeypatch) -> None:

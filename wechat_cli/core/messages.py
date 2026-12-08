@@ -640,7 +640,7 @@ def _build_history_record(row, ctx, names, id_to_username, display_name_fn, reso
                     'error': '微信尚未将该图片下载到本机，或消息没有可验证的本机图片文件。',
                 }]
             else:
-                from wechat_archive.collector.media import decode_image, store_asset
+                from wechat_mobile_office_archive.collector.media import decode_image, store_asset
 
                 image_keys_path = Path(decoded_image_dir) if decoded_image_dir else Path(db_dir).parent / 'decoded_images'
                 image_limit = int(os.environ.get('WECHAT_CLI_MAX_IMAGE_BYTES', 50 * 1024 * 1024))

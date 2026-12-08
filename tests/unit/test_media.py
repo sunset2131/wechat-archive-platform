@@ -8,17 +8,17 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 
-from wechat_archive.collector import media
-from wechat_archive.archive.media import _paths_for_message, resolve_asset_path
-from wechat_archive.collector.media import (
+from wechat_mobile_office_archive.collector import media
+from wechat_mobile_office_archive.archive.media import _paths_for_message, resolve_asset_path
+from wechat_mobile_office_archive.collector.media import (
     V4_FIXED_KEY,
     V4_HEADER_DYNAMIC,
     decode_image,
     image_mime,
     store_asset,
 )
-from wechat_archive.config import get_settings, reset_settings_cache
-from wechat_archive.db.models import Account, MediaAsset, Message
+from wechat_mobile_office_archive.config import get_settings, reset_settings_cache
+from wechat_mobile_office_archive.db.models import Account, MediaAsset, Message
 
 
 def test_decode_legacy_xor_image(tmp_path: Path):

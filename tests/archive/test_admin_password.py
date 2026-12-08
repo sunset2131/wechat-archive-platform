@@ -5,11 +5,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, select, text
 
-from wechat_archive.config import reset_settings_cache
-from wechat_archive.db.models import AdminUser
-from wechat_archive.db.session import session_scope
-from wechat_archive.security import hash_password, verify_password
-from wechat_archive.services.bootstrap import ensure_bootstrap_data
+from wechat_mobile_office_archive.config import reset_settings_cache
+from wechat_mobile_office_archive.db.models import AdminUser
+from wechat_mobile_office_archive.db.session import session_scope
+from wechat_mobile_office_archive.security import hash_password, verify_password
+from wechat_mobile_office_archive.services.bootstrap import ensure_bootstrap_data
 
 ORIGIN = {"Origin": "http://testserver"}
 PASSWORD_ENDPOINT = "/api/v1/auth/password"
@@ -104,7 +104,7 @@ def test_config_password_applies_even_when_account_discovery_fails(configured_ad
     def failed_account_discovery(db):
         db.execute(text("SELECT 1 / 0"))
 
-    monkeypatch.setattr("wechat_archive.services.accounts.sync_account_rows", failed_account_discovery)
+    monkeypatch.setattr("wechat_mobile_office_archive.services.accounts.sync_account_rows", failed_account_discovery)
     configure(RESET_PASSWORD)
     with session_scope() as db:
         user = db.scalar(select(AdminUser).where(AdminUser.username == username))

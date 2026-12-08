@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from wechat_archive.config import Settings
+from wechat_mobile_office_archive.config import Settings
 
 
 def _valid_kwargs(**overrides):

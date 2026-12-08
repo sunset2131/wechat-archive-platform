@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from wechat_archive.api.channel_access import (
+from wechat_mobile_office_archive.api.channel_access import (
     MAIN_PORT_PATH,
     describe_channel_access,
     is_loopback_host,

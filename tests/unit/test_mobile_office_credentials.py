@@ -1,4 +1,4 @@
-from wechat_archive.mobile_office.credentials import derive_candidates
+from wechat_mobile_office_archive.mobile_office.credentials import derive_candidates
 
 
 def test_eleven_digit_account_yields_two_stable_candidates() -> None:

@@ -5,7 +5,7 @@ Windows exe 打包脚本
 使用方法（在 Windows 上运行）：
 1. pip install pyinstaller
 2. python build_windows.py
-3. exe 自动复制到 wechat-cli-dist/wechat-cli.exe
+3. exe 自动复制到 wechat-mobile-office-archive-dist/wechat-cli.exe
 """
 
 import os
@@ -18,15 +18,16 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 os.chdir(script_dir)
 
 print("=" * 60)
-print("  wechat-cli Windows exe 打包")
+print("  微信与中移办公 CLI Windows exe 打包")
 print("=" * 60)
 
 # 1. Use isolated output directories so existing build/dist artifacts are preserved.
 print("\n[1/5] 使用独立构建目录...")
-wechat_build = os.path.join("build", "wechat-cli")
-wechat_dist = os.path.join("dist", "wechat-cli")
-mobile_build = os.path.join("build", "mobile-office-cli")
-mobile_dist = os.path.join("dist", "mobile-office-cli")
+artifact_root = ".artifacts"
+wechat_build = os.path.join(artifact_root, "build", "wechat-cli")
+wechat_dist = os.path.join(artifact_root, "dist", "wechat-cli")
+mobile_build = os.path.join(artifact_root, "build", "mobile-office-cli")
+mobile_dist = os.path.join(artifact_root, "dist", "mobile-office-cli")
 for directory in (wechat_build, wechat_dist, mobile_build, mobile_dist):
     os.makedirs(directory, exist_ok=True)
 
@@ -41,14 +42,14 @@ except ImportError:
 
 # 3. 创建 spec 文件（更好的控制）
 print("\n[3/5] 创建 spec 文件...")
-entry_path = os.path.join(script_dir, "entry.py")
+entry_path = os.path.join(script_dir, "scripts", "entrypoints", "entry.py")
 spec_content = '''# -*- mode: python ; coding: utf-8 -*-
 
 block_cipher = None
 
 a = Analysis(
     [__ENTRY_PATH__],
-    pathex=[],
+    pathex=[__PROJECT_ROOT__],
     binaries=[],
     datas=[],
     hiddenimports=[
@@ -59,6 +60,7 @@ a = Analysis(
         'wechat_cli.core.context',
         'wechat_cli.core.crypto',
         'wechat_cli.core.messages',
+        'wechat_mobile_office_archive.collector.media',
         'wechat_cli.core.contacts',
         'wechat_cli.core.db_cache',
         'wechat_cli.core.key_utils',
@@ -123,6 +125,7 @@ exe = EXE(
 )
 '''
 spec_content = spec_content.replace("__ENTRY_PATH__", repr(entry_path))
+spec_content = spec_content.replace("__PROJECT_ROOT__", repr(script_dir))
 
 wechat_spec = os.path.join(wechat_build, "wechat-cli.spec")
 with open(wechat_spec, "w", encoding="utf-8") as f:
@@ -143,15 +146,15 @@ if result.returncode == 0:
         size_mb = os.path.getsize(exe_path) / 1024 / 1024
         
         # 复制到分发目录
-        dist_dir = "wechat-cli-dist"
+        dist_dir = "wechat-mobile-office-archive-dist"
         if os.path.exists(dist_dir):
             dest_path = os.path.join(dist_dir, "wechat-cli.exe")
             shutil.copy2(exe_path, dest_path)
             print(f"\n  已复制到: {dest_path}")
         
-        mobile_dll = os.path.join(
-            "wechat_archive", "mobile_office", "bin", "e_sqlcipher_x64.dll"
-        )
+        mobile_dll = os.path.abspath(os.path.join(
+            "wechat_mobile_office_archive", "mobile_office", "bin", "e_sqlcipher_x64.dll"
+        ))
         mobile_args = [
             sys.executable,
             "-m",
@@ -166,15 +169,17 @@ if result.returncode == 0:
             mobile_build,
             "--specpath",
             mobile_build,
+            "--paths",
+            script_dir,
         ]
         if os.path.exists(mobile_dll):
             mobile_args += [
                 "--add-data",
-                f"{mobile_dll}{os.pathsep}wechat_archive/mobile_office/bin",
+                f"{mobile_dll}{os.pathsep}wechat_mobile_office_archive/mobile_office/bin",
             ]
         else:
-            print("\n[!] 未找到 wechat_archive/mobile_office/bin/e_sqlcipher_x64.dll，打包产物不含 SQLCipher 库")
-        mobile_args.append("entry_mobile_office.py")
+            print("\n[!] 未找到 wechat_mobile_office_archive/mobile_office/bin/e_sqlcipher_x64.dll，打包产物不含 SQLCipher 库")
+        mobile_args.append(os.path.join("scripts", "entrypoints", "entry_mobile_office.py"))
         mobile_result = subprocess.run(mobile_args, check=False)
         if mobile_result.returncode != 0:
             print("\n[!] mobile-office-cli PyInstaller 失败")
@@ -195,7 +200,7 @@ if result.returncode == 0:
         print(f"  分发: {os.path.abspath(os.path.join(dist_dir, 'wechat-cli.exe'))}")
         print(f"  WeChat 大小: {size_mb:.1f} MB")
         print("\n使用方法:")
-        print("  cd wechat-cli-dist")
+        print("  cd wechat-mobile-office-archive-dist")
         print("  wechat-cli.exe init          # 初始化")
         print("  wechat-cli.exe sessions      # 查看会话")
         print("  wechat-cli.exe --daily       # 每日导出")

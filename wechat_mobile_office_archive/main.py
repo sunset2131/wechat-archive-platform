@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI):
     try:
         ensure_bootstrap_data()
     except Exception as exc:  # database may not be migrated yet
-        logger.warning("跳过初始化数据创建，请先运行 `wechat-archive db upgrade`：%s", exc)
+        logger.warning("跳过初始化数据创建，请先运行 `wechat-mobile-office-archive db upgrade`：%s", exc)
     try:
         clear_removed_port_hints()
     except Exception as exc:
@@ -118,7 +118,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="WeChat Archive", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="WeChat & Mobile Office Archive", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
     app.include_router(exports_router)
     app.include_router(reader_router)
@@ -160,7 +160,7 @@ def create_app() -> FastAPI:
                     "status": "starting",
                     "ready": False,
                     "version": __version__,
-                    "hint": "run `wechat-archive db upgrade`",
+                    "hint": "run `wechat-mobile-office-archive db upgrade`",
                 },
             )
         return {
@@ -204,7 +204,7 @@ def create_app() -> FastAPI:
         @app.get("/", include_in_schema=False)
         def placeholder():
             return {
-                "service": "wechat-archive",
+                "service": "wechat-mobile-office-archive",
                 "status": "ok",
                 "version": __version__,
                 "note": "frontend not built yet",

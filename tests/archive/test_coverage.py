@@ -7,16 +7,16 @@ from zoneinfo import ZoneInfo
 
 from datetime import datetime
 
-from wechat_archive.archive.service import AccountPaths, discover_account_paths, snapshot_sources
-from wechat_archive.collector.snapshot import Snapshotter
-from wechat_archive.worker.scheduler import _in_window
+from wechat_mobile_office_archive.archive.service import AccountPaths, discover_account_paths, snapshot_sources
+from wechat_mobile_office_archive.collector.snapshot import Snapshotter
+from wechat_mobile_office_archive.worker.scheduler import _in_window
 
 
 def test_discover_accounts_uses_configured_home(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps({"db_dir": str(tmp_path / "account" / "db_storage")}))
     (tmp_path / "all_keys.json").write_text("{}")
     monkeypatch.setattr(
-        "wechat_archive.archive.service.get_settings",
+        "wechat_mobile_office_archive.archive.service.get_settings",
         lambda: SimpleNamespace(wechat_cli_home=tmp_path),
     )
     assert [account.wxid for account in discover_account_paths()] == ["account"]
@@ -65,8 +65,8 @@ def test_overnight_weekday_belongs_to_start_day():
 
 
 def test_registered_shard_disappearing_forces_partial(db, tmp_path):
-    from wechat_archive.archive.service import SourceSnapshots, record_source_shards
-    from wechat_archive.db.models import Account
+    from wechat_mobile_office_archive.archive.service import SourceSnapshots, record_source_shards
+    from wechat_mobile_office_archive.db.models import Account
 
     account = Account(wxid=f"coverage-{uuid4().hex[:10]}", display_name="Test")
     db.add(account)

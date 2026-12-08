@@ -1,8 +1,8 @@
 from click.testing import CliRunner
 
-from wechat_archive.mobile_office import cli as cli_module
-from wechat_archive.mobile_office.cli import cli
-from wechat_archive.mobile_office.reader import MobileOfficeAccount, MobileOfficeReadError
+from wechat_mobile_office_archive.mobile_office import cli as cli_module
+from wechat_mobile_office_archive.mobile_office.cli import cli
+from wechat_mobile_office_archive.mobile_office.reader import MobileOfficeAccount, MobileOfficeReadError
 
 
 def test_cli_help_lists_standalone_commands() -> None:
@@ -45,7 +45,7 @@ def test_json_output_is_utf8_even_with_legacy_terminal_encoding(monkeypatch, tmp
 
 
 def test_init_detects_paths_and_verifies_accounts(tmp_path, monkeypatch) -> None:
-    from wechat_archive.mobile_office import discovery
+    from wechat_mobile_office_archive.mobile_office import discovery
 
     data = tmp_path / "data"
     (data / "13800138000" / "sqlite").mkdir(parents=True)
@@ -80,7 +80,7 @@ def test_init_detects_paths_and_verifies_accounts(tmp_path, monkeypatch) -> None
 
 
 def test_init_reports_accounts_that_cannot_be_opened(tmp_path, monkeypatch) -> None:
-    from wechat_archive.mobile_office import discovery
+    from wechat_mobile_office_archive.mobile_office import discovery
 
     data = tmp_path / "data"
     (data / "13800138000" / "sqlite").mkdir(parents=True)

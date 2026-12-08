@@ -4,8 +4,8 @@ __pycache__/
 *$py.class
 *.egg-info/
 *.egg
-dist/
-build/
+.artifacts/
+.runtime/
 .venv/
 .venv311/
 venv/
@@ -51,7 +51,6 @@ Desktop.ini
 .env
 .env.*
 !.env.example
-logs/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -80,4 +79,4 @@ node_modules/
 .archive-tmp/
 
 # Distribution folder exe (built locally)
-wechat-cli-dist/*.exe
+wechat-mobile-office-archive-dist/*.exe

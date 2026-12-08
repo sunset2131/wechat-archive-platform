@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from wechat_archive.api.schemas import (
+from wechat_mobile_office_archive.api.schemas import (
     ChannelApiAccess,
     ChannelCreate,
     ChannelDbAccess,

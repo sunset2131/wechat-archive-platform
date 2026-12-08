@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import Account, AppSetting, ChannelDbRole, Conversation, Message
-from wechat_archive.db.session import get_engine
-from wechat_archive.services.channel_db import channel_db_lock
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import Account, AppSetting, ChannelDbRole, Conversation, Message
+from wechat_mobile_office_archive.db.session import get_engine
+from wechat_mobile_office_archive.services.channel_db import channel_db_lock
 
 
 def _login(client):
@@ -221,7 +221,7 @@ def test_per_channel_pg_role_is_isolated(db, client):
     import psycopg
     from sqlalchemy.engine import make_url
 
-    from wechat_archive.config import get_settings
+    from wechat_mobile_office_archive.config import get_settings
 
     account, conversation = _seed(db)
     message = Message(

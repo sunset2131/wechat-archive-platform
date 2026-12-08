@@ -7,10 +7,10 @@ from datetime import timezone
 
 from sqlalchemy import event, func, select
 
-from wechat_archive.archive.cursors import advance_cursor, freeze_cursor, get_cursor
-from wechat_archive.archive.writer import upsert_message, upsert_messages
-from wechat_archive.collector.reader import RawMessage
-from wechat_archive.db.models import Account, Conversation, Message, MessageSource
+from wechat_mobile_office_archive.archive.cursors import advance_cursor, freeze_cursor, get_cursor
+from wechat_mobile_office_archive.archive.writer import upsert_message, upsert_messages
+from wechat_mobile_office_archive.collector.reader import RawMessage
+from wechat_mobile_office_archive.db.models import Account, Conversation, Message, MessageSource
 
 
 def _account_conversation(db):

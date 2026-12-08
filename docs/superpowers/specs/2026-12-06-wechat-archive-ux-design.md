@@ -8,7 +8,7 @@
 
 管理员从概览、通道详情和运行记录核对任务时间时，需要直接看到日期、时刻和时区。浏览历史消息时，滚动到聊天顶部即可继续向前查看。新通道创建后，调用方能从同一个窗口取得端点、凭据和完成第一次调用的方法。后续功能优先帮助用户定位、核对和导出既有归档。
 
-当前的时间组件在 24 小时内以相对值替代日期。聊天时间线已使用服务端分页，顶部需要手点「更早」，已加载的消息全部保留在页面渲染中。创建结果显示 Token、只读账号和视图名，接口示例目前主要在 README。 [时间格式](/D:/All/xinju/wechat-cli/web/src/api.ts:40) · [聊天时间线](/D:/All/xinju/wechat-cli/web/src/components/ChatPanel.vue:65) · [通道创建结果](/D:/All/xinju/wechat-cli/web/src/views/ChannelEditorView.vue:325) · [现有接口示例](../../../README.md#只读接入与-api-调用)
+当前的时间组件在 24 小时内以相对值替代日期。聊天时间线已使用服务端分页，顶部需要手点「更早」，已加载的消息全部保留在页面渲染中。创建结果显示 Token、只读账号和视图名，接口示例目前主要在 README。 [时间格式](../../../web/src/api.ts#L40) · [聊天时间线](../../../web/src/components/ChatPanel.vue#L65) · [通道创建结果](../../../web/src/views/ChannelEditorView.vue#L325) · [现有接口示例](../../../README.md#只读接入与-api-调用)
 
 ## 方案取舍
 
@@ -46,7 +46,7 @@
 - 主端口共享已开启时，可展示当前面板同源的 `/api/channel/v1`。专属端口展示实际绑定状态和访问范围，默认回环监听时明确标为「仅服务器本机」。未绑定、监听关闭或端口冲突时给出对应状态。沿用现有绑定方式时，新建专属端口明确提示「重启 Web 后绑定」。跨机器或反向代理地址使用管理员明确配置的地址。通配监听使用宿主机地址占位符。端口分配、服务监听与客户端可达分别展示。
 - 连接指南按 `GET /health → GET /sources → GET /messages` 展示。请求带 `X-Channel-Token`，用 `/sources` 返回的 `conversation_id` 查询消息。示例反映现有差异：主端口返回会话数组，专属端口把会话数组放在 `sources` 属性中。取更早一页时同时带上返回的 `next_before_id` 和 `next_before_time`。提供 PowerShell 或 curl 示例，默认以环境变量引用 Token。地址和示例可独立复制，浏览器限制剪贴板功能时允许手动选中文本。
 - 新建和轮换共用一次性凭据弹窗。先完整展示 Token 或数据库密码，复制由用户触发。剪贴板受限时可手动选中凭据，避免轮换成功后因复制失败而错过一次性展示。通道详情提供只读角色和视图名，数据库接入示例使用管理员提供的安全连接参数。
-- 专属端口通过 `/v1` 提供路径。下列样例假设启用了主端口共享，实际地址以服务器配置为准。 [通道接口实现](/D:/All/xinju/wechat-cli/wechat_archive/api/channel_api.py:16) · [独立端口实现](/D:/All/xinju/wechat-cli/wechat_archive/api/channel_ports.py:221)
+- 专属端口通过 `/v1` 提供路径。下列样例假设启用了主端口共享，实际地址以服务器配置为准。 [通道接口实现](../../../wechat_mobile_office_archive/api/channel_api.py#L16) · [独立端口实现](../../../wechat_mobile_office_archive/api/channel_ports.py#L221)
 
 ```powershell
 $base = "https://archive.example.test/api/channel/v1"
@@ -68,7 +68,7 @@ Invoke-RestMethod "$base/messages?conversation_id=325&limit=50" -Headers $header
 | P2 | **整理与程序接入**。置顶常看会话、对消息做私人书签，及为需要持续消费的客户端提供增量读取。 | 书签按管理员账号归属。增量接口需要定义新增、编辑及访问撤销事件，用归档变更顺序避免漏读晚补录的历史消息。已有 SQL 视图和只读 API 可继续承担基本查询。 |
 | 后续评估 | **媒体预览和结构化卡片**。先使用已有归档元数据改善链接、引用、文件的显示；媒体原件管理作为单独项目。 | Moect 提供资源状态和媒体操作参考。媒体原件涉及容量、权限与生命周期，需要单独确认。 [Moect 使用指南](https://github.com/mofan6/Moect/blob/main/docs/usage.md) |
 
-搜索按字面包含匹配起步。仓库已有消息正文的 `pg_trgm` GIN 索引，先验证现有索引与会话范围过滤的组合。中文 1–2 字和混合输入用代表性数据检验，短词在指定会话和较窄日期范围内查询。消息定位、搜索结果、导出和后续程序入口都从当前授权会话范围查询。消息深链使用现有面板登录，链接仅包含定位标识。 [正文索引](/D:/All/xinju/wechat-cli/wechat_archive/db/models.py:199) · [PostgreSQL 三元组索引说明](https://www.postgresql.org/docs/current/pgtrgm.html#PGTRGM-INDEX)
+搜索按字面包含匹配起步。仓库已有消息正文的 `pg_trgm` GIN 索引，先验证现有索引与会话范围过滤的组合。中文 1–2 字和混合输入用代表性数据检验，短词在指定会话和较窄日期范围内查询。消息定位、搜索结果、导出和后续程序入口都从当前授权会话范围查询。消息深链使用现有面板登录，链接仅包含定位标识。 [正文索引](../../../wechat_mobile_office_archive/db/models.py#L199) · [PostgreSQL 三元组索引说明](https://www.postgresql.org/docs/current/pgtrgm.html#PGTRGM-INDEX)
 
 ## 验收顺序
 

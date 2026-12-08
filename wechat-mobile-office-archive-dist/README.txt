@@ -1,4 +1,4 @@
-# wechat-cli-dist 分发文件夹
+# wechat-mobile-office-archive-dist 分发文件夹
 
 这个文件夹包含所有需要分发的文件，可以直接打包给其他电脑使用。
 
@@ -32,7 +32,7 @@
 
 ### 设置定时任务（每天自动导出）
 ```cmd
-schtasks /create /tn "WeChatDailyExport" /tr "E:\wechat-cli-build\wechat-cli\wechat-cli-dist\export-daily-silent.vbs" /sc daily /st 10:30 /rl HIGHEST /f
+schtasks /create /tn "WeChatDailyExport" /tr "E:\wechat-mobile-office-archive\wechat-mobile-office-archive-dist\export-daily-silent.vbs" /sc daily /st 10:30 /rl HIGHEST /f
 ```
 
 ## 输出目录

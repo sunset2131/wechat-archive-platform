@@ -4,11 +4,11 @@ import hashlib
 from datetime import datetime
 from pathlib import Path
 
-from wechat_archive.archive import media as archive_media
-from wechat_archive.db.models import Account, Message, MessageMedia
-from wechat_archive.media_warmup.plan import WarmupPlan, WarmupTarget, filter_targets
-from wechat_archive.media_warmup.runner import WarmupLimits, run_warmup
-from wechat_archive.media_warmup.sweep import sweep_missing
+from wechat_mobile_office_archive.archive import media as archive_media
+from wechat_mobile_office_archive.db.models import Account, Message, MessageMedia
+from wechat_mobile_office_archive.media_warmup.plan import WarmupPlan, WarmupTarget, filter_targets
+from wechat_mobile_office_archive.media_warmup.runner import WarmupLimits, run_warmup
+from wechat_mobile_office_archive.media_warmup.sweep import sweep_missing
 
 
 def _target(md5: str, *, message_id: int = 1, month: str = "2026-07") -> WarmupTarget:
@@ -134,7 +134,7 @@ def test_sweep_matches_local_file_by_md5(tmp_path: Path, monkeypatch):
 def test_sweep_counts_each_message_sharing_a_matched_image(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
 
-    import wechat_archive.media_warmup.sweep as media_sweep
+    import wechat_mobile_office_archive.media_warmup.sweep as media_sweep
 
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
@@ -342,8 +342,8 @@ def test_plaintext_candidates_decodes_v2_with_known_keys():
 
     from Crypto.Cipher import AES
 
-    from wechat_archive.collector.media import V4_HEADER_DYNAMIC
-    from wechat_archive.media_warmup.sweep import _plaintext_candidates
+    from wechat_mobile_office_archive.collector.media import V4_HEADER_DYNAMIC
+    from wechat_mobile_office_archive.media_warmup.sweep import _plaintext_candidates
 
     key = b"0123456789abcdef"
     xor_key = 0x42
@@ -372,8 +372,8 @@ def test_plaintext_candidates_falls_back_to_guesses():
 
     from Crypto.Cipher import AES
 
-    from wechat_archive.collector.media import V4_HEADER_DYNAMIC
-    from wechat_archive.media_warmup.sweep import _plaintext_candidates
+    from wechat_mobile_office_archive.collector.media import V4_HEADER_DYNAMIC
+    from wechat_mobile_office_archive.media_warmup.sweep import _plaintext_candidates
 
     key = b"0123456789abcdef"
     plaintext = b"\xff\xd8\xff" + b"jpeg-body-payload" + b"\xff\xd9"
@@ -396,7 +396,7 @@ def test_plaintext_candidates_falls_back_to_guesses():
 
 
 def test_sweep_ingests_every_message_sharing_the_md5(tmp_path: Path, monkeypatch):
-    from wechat_archive.media_warmup import sweep as sweep_module
+    from wechat_mobile_office_archive.media_warmup import sweep as sweep_module
 
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
@@ -437,7 +437,7 @@ def test_sweep_ingests_every_message_sharing_the_md5(tmp_path: Path, monkeypatch
 def test_sweep_heartbeat_can_abort_ownership(tmp_path: Path, monkeypatch):
     import pytest
 
-    from wechat_archive.media_warmup.sweep import OwnershipLost
+    from wechat_mobile_office_archive.media_warmup.sweep import OwnershipLost
 
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
     monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
@@ -450,7 +450,7 @@ def test_sweep_heartbeat_can_abort_ownership(tmp_path: Path, monkeypatch):
         (image_dir / f"{index}.dat").write_bytes(b"\xff\xd8\xffheartbeat")
     account = Account(wxid="wxid_test", db_dir=str(tmp_path / "db_storage"))
     message = Message(id=1, account_id=1, conversation_id=1, base_type=3)
-    monkeypatch.setattr("wechat_archive.media_warmup.sweep._HEARTBEAT_EVERY", 1)
+    monkeypatch.setattr("wechat_mobile_office_archive.media_warmup.sweep._HEARTBEAT_EVERY", 1)
 
     with pytest.raises(OwnershipLost):
         sweep_missing(

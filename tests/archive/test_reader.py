@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 import zstandard as zstd
 
-from wechat_archive.collector.reader import (
+from wechat_mobile_office_archive.collector.reader import (
     find_message_tables,
     read_table_batch,
 )

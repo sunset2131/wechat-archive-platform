@@ -1,4 +1,4 @@
-# 微信与移动办公聊天归档平台（WeChat Archive & CLI）
+# 微信与中移办公聊天归档平台（WeChat & Mobile Office Archive）
 
 单机聊天归档平台与本地命令行工具。微信客户端、移动办公客户端、PostgreSQL、FastAPI 服务、后台采集 Worker 与 Web 管理面板运行在同一台 Windows 主机上；其他设备或脚本可通过浏览器、通道只读 HTTP API 或 PostgreSQL 只读视图读取已归档内容。
 
@@ -105,7 +105,7 @@ CREATE DATABASE wechat_message_test;
 在项目根目录复制 [`.env.example`](.env.example) 为 `.env`：
 
 ```powershell
-cd D:\path\to\wechat-cli
+cd D:\path\to\wechat-mobile-office-archive
 copy .env.example .env
 ```
 
@@ -138,11 +138,11 @@ copy .env.example .env
 | `ARCHIVE_CHANNEL_PUBLIC_SCHEME` | `http` | 配置 `ARCHIVE_CHANNEL_PUBLIC_HOST` 时独立端口示例使用的协议（`http` 或 `https`）；直连监听器本身为 HTTP |
 | `ARCHIVE_COOKIE_SECURE` | `0` | 是否给管理员会话 Cookie 启用 `Secure` 标志；经 HTTPS 反代访问时建议设为 `1` |
 | `ARCHIVE_TIMEZONE` | `Asia/Shanghai` | 默认时区 |
-| `ARCHIVE_LOG_LEVEL` | `INFO` | 日志级别（日志默认输出到 `logs/`，可用 `ARCHIVE_LOG_DIR` 覆盖） |
+| `ARCHIVE_LOG_LEVEL` | `INFO` | 日志级别（日志默认输出到 `.runtime\logs\archive.log`，可用 `ARCHIVE_LOG_DIR` 覆盖） |
 | `ARCHIVE_ALLOW_PARTIAL_SNAPSHOT` | `0` | 设置页尚未保存快照策略时的回退默认值；设置页保存后以数据库配置为准 |
 | `WECHAT_CLI_HOME` | `~/.wechat-cli` | 归档服务扫描微信 CLI 配置的目录 |
 | `MOBILE_OFFICE_DATA_DIR` | 留空 | 移动办公数据根目录；默认取 `mobile-office-cli init` 状态文件，未初始化时自动探测，见第 6 节 |
-| `MOBILE_OFFICE_SQLCIPHER_DLL` | 留空 | x64 SQLCipher DLL 路径；默认取 init 状态文件，再回落到随包 DLL（`wechat_archive/mobile_office/bin/e_sqlcipher_x64.dll`） |
+| `MOBILE_OFFICE_SQLCIPHER_DLL` | 留空 | x64 SQLCipher DLL 路径；默认取 init 状态文件，再回落到随包 DLL（`wechat_mobile_office_archive/mobile_office/bin/e_sqlcipher_x64.dll`） |
 | `MOBILE_OFFICE_KEYS_FILE` | 留空 | 可选覆盖文件（UTF-8 JSON，键为移动办公不透明账号 ID，值为该账号的 SQLCipher 凭据）；仅当推导凭据打不开账号时使用 |
 | `ARCHIVE_MEDIA_DIR` | Windows 默认 `%LOCALAPPDATA%\WeChatArchive\media` | 归档图片落盘目录；请勿指向临时快照目录或 `web/dist` |
 | `ARCHIVE_MAX_IMAGE_BYTES` | `52428800`（50 MiB） | 单张图片解码与落盘上限，允许范围 1 MiB–500 MiB |
@@ -171,15 +171,15 @@ py -3.11 -m venv .venv311
 | 入口 | 用途 |
 |---|---|
 | `wechat-cli` | 微信数据查询与导出（也负责微信来源初始化） |
-| `wechat-archive` | 平台进程：Web + 采集 Worker（`db upgrade` 数据库升级） |
+| `wechat-mobile-office-archive` | 平台进程：Web + 采集 Worker（`db upgrade` 数据库升级） |
 | `mobile-office-cli` | 移动办公只读查询（`init` 也负责移动办公来源初始化） |
 
 仅使用 `wechat-cli`（不部署平台）时，安装 `pip install -e .` 即可，无需 `server` 附加依赖。
 
 `.env` 寻址差别（影响 `mobile-office-cli` 与平台）：
 
-- 平台始终读取项目根目录的 `.env`。
-- `mobile-office-cli` 以模块入口（本仓库可编辑安装的 `.venv311` 脚本或 `python -m wechat_archive.mobile_office`）运行时，读取项目根目录的 `.env`；以 PyInstaller 打包的独立 EXE（如 `dist/mobile-office-cli/mobile-office-cli.exe` 或 [wechat-cli-dist](wechat-cli-dist) 中的版本）运行时，读取 EXE 同目录下的 `.env`。
+- 平台命令 `wechat-mobile-office-archive` 始终读取项目根目录的 `.env`。
+- `mobile-office-cli` 以模块入口（本仓库可编辑安装的 `.venv311` 脚本或 `python -m wechat_mobile_office_archive.mobile_office`）运行时，读取项目根目录的 `.env`；以 PyInstaller 打包的独立 EXE（如 `.artifacts/dist/mobile-office-cli/mobile-office-cli.exe` 或 [wechat-mobile-office-archive-dist](wechat-mobile-office-archive-dist) 中的版本）运行时，读取 EXE 同目录下的 `.env`。
 - 两种入口下，系统中已设置的同名环境变量优先于 `.env`。
 - `wechat-cli` 读取 `~/.wechat-cli` 状态目录，不读取 `.env`。
 
@@ -230,7 +230,7 @@ py -3.11 -m venv .venv311
 - **客户端安装目录**：移动办公程序自身的安装位置。不要把它配置为数据目录。
 - **数据目录（数据根目录）**：客户端存放账号数据的目录。根目录下每个账号一个子目录，子目录内包含 `sqlite\DataBases_msg.db` 与 `DataBases_group.db`。`MOBILE_OFFICE_DATA_DIR` 应指向这个根目录，指向单个账号子目录或客户端安装目录都会导致账号发现失败。
 
-先运行 `mobile-office-cli init` 完成初始化。它会自动探测数据目录、使用随包 SQLCipher DLL（`wechat_archive/mobile_office/bin/e_sqlcipher_x64.dll`，pip 安装与 PyInstaller 打包都会带入），逐账号推导凭据并实际开库验证，然后把结果写入 `~/.wechat-cli/mobile-office.json`（记录数据目录与 DLL 路径，不含凭据；打包运行时随包 DLL 由程序自行解析）：
+先运行 `mobile-office-cli init` 完成初始化。它会自动探测数据目录、使用随包 SQLCipher DLL（`wechat_mobile_office_archive/mobile_office/bin/e_sqlcipher_x64.dll`，pip 安装与 PyInstaller 打包都会带入），逐账号推导凭据并实际开库验证，然后把结果写入 `~/.wechat-cli/mobile-office.json`（记录数据目录与 DLL 路径，不含凭据；打包运行时随包 DLL 由程序自行解析）：
 
 ```powershell
 .\.venv311\Scripts\mobile-office-cli.exe init
@@ -286,7 +286,7 @@ $groupId = '<GROUP_ID>'
 | `.\start.ps1 -Status` | 查看后台服务状态和日志位置 |
 | `.\start.ps1 -PrepareOnly` | 只准备依赖、构建前端和升级数据库 |
 
-[start.bat](start.bat) 接受同样的参数。首次部署请构建前端，或先放入已有的 `web\dist` 产物再使用 `-SkipFrontendBuild`。启动失败时查看 `.archive-runtime\stderr.log`，日常归档日志默认在 `logs\archive.log`。旧版在前台运行的实例需先在原窗口按 `Ctrl+C` 退出，之后由 `-Stop` 管理。
+[start.bat](start.bat) 接受同样的参数。首次部署请构建前端，或先放入已有的 `web\dist` 产物再使用 `-SkipFrontendBuild`。启动失败时查看 `.runtime\service\stderr.log`，日常归档日志默认在 `.runtime\logs\archive.log`。旧版在前台运行的实例需先在原窗口按 `Ctrl+C` 退出，之后由 `-Stop` 管理。
 
 服务就绪检查（无需认证）：
 
@@ -656,7 +656,7 @@ LIMIT 50;
 
 #### 可选：实例级只读角色与公共视图
 
-`wechat-archive db upgrade` 会自动在 `public` Schema 刷新 [`sql/readonly_views.sql`](sql/readonly_views.sql)（包含 `v_channels`、`v_channel_sources`、`v_conversations`、`v_messages`）。需要创建跨通道实例级只读角色 `wechat_archive_reader` 时，先将 [`sql/readonly_role.sql`](sql/readonly_role.sql) 中的 `CHANGE_ME` 替换为强密码，再执行：
+`wechat-mobile-office-archive db upgrade` 会自动在 `public` Schema 刷新 [`sql/readonly_views.sql`](sql/readonly_views.sql)（包含 `v_channels`、`v_channel_sources`、`v_conversations`、`v_messages`）。需要创建跨通道实例级只读角色 `wechat_archive_reader` 时，先将 [`sql/readonly_role.sql`](sql/readonly_role.sql) 中的 `CHANGE_ME` 替换为强密码，再执行：
 
 ```powershell
 psql "$env:DATABASE_URL" -f sql/readonly_views.sql
@@ -792,7 +792,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 ### 解码格式、可选 `wxkey` 与 `ffmpeg`
 
-解码器（`wechat_archive/collector/media.py`）支持以下本机文件格式：
+解码器（`wechat_mobile_office_archive/collector/media.py`）支持以下本机文件格式：
 
 - **明文图片**：JPEG、PNG、GIF、WebP、BMP。
 - **微信旧版 XOR `.dat`**：自动探测单字节 XOR 密钥还原图片。
@@ -849,17 +849,17 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 ```powershell
 # 1) 看还缺哪些图：按会话 + 月份分组
-.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup plan
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive.media_warmup plan
 
 # 2) 全量解码本机 msg/attach、cache、temp，按消息 MD5 找回（默认 dry-run）
-.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup sweep --month 2026-11
-.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup sweep --month 2026-11 --apply
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive.media_warmup sweep --month 2026-11
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive.media_warmup sweep --month 2026-11 --apply
 
 # 3) 引导模式：你在微信里逐张打开，工具每 5 秒检查并自动入库
-.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup guided --apply --minutes 30
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive.media_warmup guided --apply --minutes 30
 
 # 4) 走查模式：先在微信里打开任意一张图片（图片查看器），工具只用方向键向后翻
-.\.venv311\Scripts\python.exe -m wechat_archive.media_warmup walk --apply --conversation 47916535267@chatroom
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive.media_warmup walk --apply --conversation 47916535267@chatroom
 ```
 
 - `walk` 只发送方向键，不点击按钮、不发送消息；它要求微信保持前台且焦点在查看器上，否则立即停止。打开查看器会把该会话标为已读，这是唯一副作用。
@@ -920,14 +920,18 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 4. 运行 `.\start.ps1 -RebuildFrontend` 后台启动新版。只改 `.env` 时用 `.\start.ps1 -Restart` 即可。
 
+首次切换到 `wechat-mobile-office-archive` 目录时，先在旧目录运行 `.\start.ps1 -Stop`，再复制或克隆新版本并保留原来的 `.env`。新的 `.venv311` 会在新目录重新创建。PostgreSQL 数据库、通道账号、归档消息以及 `ARCHIVE_MEDIA_DIR` 指向的媒体文件都沿用原位置，升级只会按 Alembic 迁移补齐数据库结构，不需要搬迁已有数据。微信和移动办公 CLI 的用户配置仍保存在 `~/.wechat-cli`。旧目录中的后台服务状态文件可以由新启动脚本识别，迁移前已停止的实例不需要额外处理。
+
 日常运维：
 
-- `.\start.ps1 -Status` 查看后台服务状态；`.\start.ps1 -Stop` 停止服务；日志见 `.archive-runtime\stderr.log`（启动失败）与 `logs\archive.log`（日常归档）。
-- 数据库结构升级由 `start.ps1` 自动执行（内部调用 `wechat-archive db upgrade`）；手动升级可运行 `.\.venv311\Scripts\wechat-archive.exe db upgrade`。
+- `.\start.ps1 -Status` 查看后台服务状态；`.\start.ps1 -Stop` 停止服务；日志见 `.runtime\service\stderr.log`（启动失败）与 `.runtime\logs\archive.log`（日常归档）。
+- 数据库结构升级由 `start.ps1` 自动执行（内部调用 `wechat-mobile-office-archive db upgrade`）；手动升级可运行 `.\.venv311\Scripts\wechat-mobile-office-archive.exe db upgrade`。
 - 就绪检查：`GET /healthz`（数据库连通性）、`GET /readyz`（迁移 Schema 就绪）。
-- `wechat-cli` 分发产物：[wechat-cli-dist](wechat-cli-dist) 目录包含打包好的 `wechat-cli.exe` 与 `mobile-office-cli.exe` 及双击脚本；构建方式见 [`build_windows.py`](build_windows.py)。独立的 EXE 需要把 `.env` 放在 EXE 同目录（见[部署第 5 节](#5-安装-cli)）。
+- `wechat-cli` 分发产物：[wechat-mobile-office-archive-dist](wechat-mobile-office-archive-dist) 目录包含打包好的 `wechat-cli.exe` 与 `mobile-office-cli.exe` 及双击脚本；构建方式见 [`build_windows.py`](build_windows.py)。独立的 EXE 需要把 `.env` 放在 EXE 同目录（见[部署第 5 节](#5-安装-cli)）。
 
 ---
+
+Windows CLI 快速说明见[微信 CLI 快速指南](docs/cli/wechat-cli-quickstart.txt)，源码开发说明见[Windows 开发指南](docs/development/windows-dev-guide.md)。
 
 ## 测试与开发联调
 
@@ -959,14 +963,14 @@ npm.cmd --prefix web run build
 $env:ARCHIVE_SHARD_FILTER = "message_6.db"
 $env:ARCHIVE_MAX_MESSAGES_PER_RUN = "5"
 $env:ARCHIVE_ALLOW_PARTIAL_SNAPSHOT = "1"
-.\.venv311\Scripts\python.exe -m wechat_archive --worker-only
+.\.venv311\Scripts\python.exe -m wechat_mobile_office_archive --worker-only
 ```
 
 ### 目录结构
 
 ```text
 wechat_cli/                本地命令行工具（密钥提取、数据库解密、查询、HTML/MD 导出）
-wechat_archive/            归档后端（FastAPI、PostgreSQL 模型、采集器、调度 Worker）
+wechat_mobile_office_archive/ 归档后端（FastAPI、PostgreSQL 模型、采集器、调度 Worker）
   api/                     管理 API、主端口通道 API、独立端口监听器、Reader API、接入拓扑
   archive/                 入库去重、游标管理、元数据同步、图片索引与内容寻址落盘
   collector/               临时快照、WAL 校验、消息解析、图片解码（XOR / 4.x / WXGF）
@@ -979,6 +983,12 @@ web/                       Web 管理面板（Vue 3 + TypeScript + Pinia + Tailw
 migrations/                Alembic 数据库迁移脚本
 sql/                       实例级只读视图（readonly_views.sql）与只读角色（readonly_role.sql）
 tests/                     单元测试（tests/unit）、CLI 测试与归档集成测试（tests/archive）
+docs/cli/                  来源 CLI 使用指南
+docs/development/          开发环境指南
+scripts/entrypoints/       Windows CLI 打包入口脚本
+wechat-mobile-office-archive-dist/  Windows CLI 分发文件与脚本
+.artifacts/                Windows PyInstaller 构建缓存与临时产物
+.runtime/                  服务控制状态与归档日志
 start.ps1 / start.bat      Windows 一键准备与启动脚本
 .env.example               环境变量模板
 ```

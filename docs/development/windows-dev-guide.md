@@ -38,8 +38,8 @@ mkdir E:\dev
 cd E:\dev
 
 # 克隆仓库
-git clone https://github.com/fclwtt/wechat-cli.git
-cd wechat-cli
+git clone https://github.com/sunset2131/wechat-mobile-office-archive.git
+cd wechat-mobile-office-archive
 ```
 
 ---

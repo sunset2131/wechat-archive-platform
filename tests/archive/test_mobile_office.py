@@ -6,12 +6,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from wechat_archive.archive.mobile_office import (
+from wechat_mobile_office_archive.archive.mobile_office import (
     _raw_message,
     collect_mobile_office_conversation,
 )
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import (
     Account,
     Channel,
     ChannelRun,
@@ -20,15 +20,15 @@ from wechat_archive.db.models import (
     Message,
     SyncCursor,
 )
-from wechat_archive.mobile_office.reader import (
+from wechat_mobile_office_archive.mobile_office.reader import (
     MobileOfficeAccount,
     MobileOfficeMessage,
     MobileOfficeReadError,
     MobileOfficeReadPage,
     MobileOfficeTableFingerprint,
 )
-from wechat_archive.worker.executor import execute_run
-from wechat_archive.worker.lease import LeaseLost
+from wechat_mobile_office_archive.worker.executor import execute_run
+from wechat_mobile_office_archive.worker.lease import LeaseLost
 
 
 class FakeReader:
@@ -120,7 +120,7 @@ def _seed_mobile(db):
 
 
 def test_collection_leaves_messages_added_during_paging_for_the_next_run(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     class AppendingReader(FakeReader):
         def read_messages(self, *args, **kwargs):
@@ -139,7 +139,7 @@ def test_collection_leaves_messages_added_during_paging_for_the_next_run(db, mon
 
 
 def test_worker_dispatches_mobile_channel_and_updates_run_progress(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader(page_limit=1))
     account, conversation = _seed_mobile(db)
@@ -166,7 +166,7 @@ def test_worker_dispatches_mobile_channel_and_updates_run_progress(db, monkeypat
 
 
 def test_mobile_account_discovery_is_idempotent(db, monkeypatch, tmp_path):
-    from wechat_archive.services import accounts
+    from wechat_mobile_office_archive.services import accounts
 
     identity = f"mobile-office:v1:{uuid.uuid4().hex}"
     source = MobileOfficeAccount(identity, "Test Mobile Office", tmp_path)
@@ -188,7 +188,7 @@ def test_mobile_account_discovery_is_idempotent(db, monkeypatch, tmp_path):
 
 
 def test_mobile_office_collects_messages_and_deduplicates_replays(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader())
     account, conversation = _seed_mobile(db)
@@ -207,7 +207,7 @@ def test_mobile_office_collects_messages_and_deduplicates_replays(db, monkeypatc
 
 
 def test_table_rebuild_reconciles_from_zero_and_preserves_external_ids(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader())
     account, conversation = _seed_mobile(db)
@@ -224,7 +224,7 @@ def test_table_rebuild_reconciles_from_zero_and_preserves_external_ids(db, monke
 
 
 def test_interrupted_reconcile_restarts_at_zero_after_another_rebuild(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(
         mobile_office,
@@ -266,7 +266,7 @@ def test_interrupted_reconcile_restarts_at_zero_after_another_rebuild(db, monkey
 
 
 def test_unavailable_source_freezes_existing_cursor(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader())
     account, conversation = _seed_mobile(db)
@@ -281,7 +281,7 @@ def test_unavailable_source_freezes_existing_cursor(db, monkeypatch):
 
 
 def test_failed_source_read_does_not_freeze_after_lease_loss(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive import mobile_office
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader())
     account, conversation = _seed_mobile(db)
@@ -303,7 +303,7 @@ def test_failed_source_read_does_not_freeze_after_lease_loss(db, monkeypatch):
 
 
 def test_media_api_rejects_mobile_office_channels(client, db, monkeypatch):
-    from wechat_archive.api import routes
+    from wechat_mobile_office_archive.api import routes
 
     monkeypatch.setattr(routes, "sync_mobile_office_account_rows", lambda _db: [])
     account, _conversation = _seed_mobile(db)
@@ -335,8 +335,8 @@ def test_media_api_rejects_mobile_office_channels(client, db, monkeypatch):
 
 
 def test_conflict_rolls_back_other_rows_in_the_same_page(db, monkeypatch):
-    from wechat_archive.archive import mobile_office
-    from wechat_archive.archive.writer import upsert_message
+    from wechat_mobile_office_archive.archive import mobile_office
+    from wechat_mobile_office_archive.archive.writer import upsert_message
 
     monkeypatch.setattr(mobile_office, "_reader", lambda: FakeReader())
     account, conversation = _seed_mobile(db)

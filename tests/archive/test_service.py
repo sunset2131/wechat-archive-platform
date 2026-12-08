@@ -11,15 +11,15 @@ from pathlib import Path
 import pytest
 from sqlalchemy import delete, func, select, text
 
-from wechat_archive.archive import service
-from wechat_archive.archive.cursors import advance_cursor
-from wechat_archive.archive.metadata import MetadataStats
-from wechat_archive.archive.service import AccountPaths, SourceSnapshots, collect_conversation_messages
-from wechat_archive.collector.snapshot import Snapshotter
-from wechat_archive.db.models import Account, Channel, ChannelRun, ChannelSource, Conversation, Message, RunLog, SyncCursor
-from wechat_archive.db.session import advisory_session, session_scope
-from wechat_archive.worker.lease import RunLeaseGuard
-from wechat_archive.worker import executor
+from wechat_mobile_office_archive.archive import service
+from wechat_mobile_office_archive.archive.cursors import advance_cursor
+from wechat_mobile_office_archive.archive.metadata import MetadataStats
+from wechat_mobile_office_archive.archive.service import AccountPaths, SourceSnapshots, collect_conversation_messages
+from wechat_mobile_office_archive.collector.snapshot import Snapshotter
+from wechat_mobile_office_archive.db.models import Account, Channel, ChannelRun, ChannelSource, Conversation, Message, RunLog, SyncCursor
+from wechat_mobile_office_archive.db.session import advisory_session, session_scope
+from wechat_mobile_office_archive.worker.lease import RunLeaseGuard
+from wechat_mobile_office_archive.worker import executor
 
 
 def _make_db(path, username):
@@ -446,7 +446,7 @@ def test_bad_shard_does_not_block_healthy_shard(db, tmp_path):
     db.flush()
     assert stats.inserted == 2
     assert stats.partial is True
-    from wechat_archive.db.models import SyncCursor
+    from wechat_mobile_office_archive.db.models import SyncCursor
 
     bad = db.scalar(
         select(SyncCursor).where(

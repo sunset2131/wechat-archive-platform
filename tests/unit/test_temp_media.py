@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from wechat_archive.archive.temp_media import TempImageCacheEntry, index_temp_images
-from wechat_archive.collector.media import DecodeResult
+from wechat_mobile_office_archive.archive.temp_media import TempImageCacheEntry, index_temp_images
+from wechat_mobile_office_archive.collector.media import DecodeResult
 
 
 def _png(name: str, payload: bytes) -> bytes:
@@ -153,7 +153,7 @@ def test_temp_index_rejects_file_changed_during_decode(tmp_path: Path, monkeypat
         )
 
     monkeypatch.setattr(
-        "wechat_archive.archive.temp_media._decode_candidate",
+        "wechat_mobile_office_archive.archive.temp_media._decode_candidate",
         change_file_during_decode,
     )
     result = index_temp_images(

@@ -3,8 +3,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from wechat_archive.db.models import Account, Channel, ChannelRun, NotificationEvent, NotificationSettings
-from wechat_archive.services.notifications import notify_failure
+from wechat_mobile_office_archive.db.models import Account, Channel, ChannelRun, NotificationEvent, NotificationSettings
+from wechat_mobile_office_archive.services.notifications import notify_failure
 
 
 def _setup(db, *, enabled=True, smtp=False):

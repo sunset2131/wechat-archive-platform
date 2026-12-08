@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from wechat_archive.db.models import AppSetting
-from wechat_archive.services import snapshot_policy
+from wechat_mobile_office_archive.db.models import AppSetting
+from wechat_mobile_office_archive.services import snapshot_policy
 
 
 class FakeSession:

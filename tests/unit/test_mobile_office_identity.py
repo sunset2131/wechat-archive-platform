@@ -5,7 +5,7 @@ import hmac
 
 import pytest
 
-from wechat_archive.mobile_office.identity import IdentityError, account_identity
+from wechat_mobile_office_archive.mobile_office.identity import IdentityError, account_identity
 
 
 def test_account_identity_is_stable_and_does_not_expose_directory_name() -> None:

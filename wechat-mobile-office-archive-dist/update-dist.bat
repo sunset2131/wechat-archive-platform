@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
-title Update wechat-cli-dist
+title Update wechat-mobile-office-archive-dist
 
 echo ============================================================
-echo   wechat-cli-dist 一键更新
+echo   wechat-mobile-office-archive-dist 一键更新
 echo ============================================================
 echo.
 
@@ -41,9 +41,10 @@ if errorlevel 1 (
 )
 echo.
 
-REM 3. 复制 exe 到当前目录
-copy /y "%SOURCE_DIR%\dist\wechat-cli.exe" "%DIST_DIR%\wechat-cli.exe" >nul
-echo 已复制: wechat-cli.exe
+REM 3. 复制两个 CLI 到当前目录
+copy /y "%SOURCE_DIR%\.artifacts\dist\wechat-cli\wechat-cli.exe" "%DIST_DIR%\wechat-cli.exe" >nul
+copy /y "%SOURCE_DIR%\.artifacts\dist\mobile-office-cli\mobile-office-cli.exe" "%DIST_DIR%\mobile-office-cli.exe" >nul
+echo 已复制: wechat-cli.exe 和 mobile-office-cli.exe
 
 echo.
 echo ============================================================

@@ -317,7 +317,7 @@ class Snapshotter:
             fingerprint = (*_source_identity(source, source_wal), key_hash)
             if cached[0] == fingerprint and cached[1].db_path.is_file():
                 return cached[1]
-        temp_dir = Path(tempfile.mkdtemp(prefix="wechat_archive_snapshot_", dir=self.temp_root))
+        temp_dir = Path(tempfile.mkdtemp(prefix="wechat_mobile_office_archive_snapshot_", dir=self.temp_root))
         copy_db = temp_dir / "snapshot.db"
         copy_wal = temp_dir / "snapshot.db-wal"
         warnings: list[str] = []

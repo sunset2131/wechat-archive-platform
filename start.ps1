@@ -19,11 +19,16 @@ $ErrorActionPreference = 'Stop'
 $python = Join-Path $PSScriptRoot '.venv311\Scripts\python.exe'
 $web = Join-Path $PSScriptRoot 'web'
 $dist = Join-Path $web 'dist'
-$runtime = Join-Path $PSScriptRoot '.archive-runtime'
+$runtime = Join-Path $PSScriptRoot '.runtime\service'
 $stateFile = Join-Path $runtime 'service.json'
 $readyFile = Join-Path $runtime 'ready'
 $stopFile = Join-Path $runtime 'stop'
 $stderrLog = Join-Path $runtime 'stderr.log'
+$legacyRuntime = Join-Path $PSScriptRoot '.archive-runtime'
+$script:managedStateFile = $stateFile
+$script:managedReadyFile = $readyFile
+$script:managedStopFile = $stopFile
+$script:managedStderrLog = $stderrLog
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments, [string]$Failure) {
     & $Program @Arguments
@@ -38,11 +43,23 @@ function Assert-LocalDirectory([string]$Path) {
 }
 
 function Get-ManagedProcess {
-    if (-not (Test-Path -LiteralPath $stateFile -PathType Leaf)) { return }
-    $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
-    $process = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
-    if ($process -and -not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks.ToString() -eq $state.started) {
-        return $process
+    foreach ($candidateRuntime in @($runtime, $legacyRuntime)) {
+        Assert-LocalDirectory $candidateRuntime
+        $candidateStateFile = Join-Path $candidateRuntime 'service.json'
+        if (-not (Test-Path -LiteralPath $candidateStateFile -PathType Leaf)) { continue }
+        try {
+            $state = Get-Content -LiteralPath $candidateStateFile -Raw | ConvertFrom-Json
+            $process = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
+            if ($process -and -not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks.ToString() -eq $state.started) {
+                $script:managedStateFile = $candidateStateFile
+                $script:managedReadyFile = Join-Path $candidateRuntime 'ready'
+                $script:managedStopFile = Join-Path $candidateRuntime 'stop'
+                $script:managedStderrLog = Join-Path $candidateRuntime 'stderr.log'
+                return $process
+            }
+        } catch {
+            continue
+        }
     }
 }
 
@@ -51,12 +68,12 @@ function Stop-ManagedService($Process) {
         Write-Host '本目录没有由启动脚本管理的服务。旧版前台实例请在原窗口按 Ctrl+C 停止。'
         return
     }
-    [IO.File]::WriteAllText($stopFile, '')
+    [IO.File]::WriteAllText($script:managedStopFile, '')
     Write-Host "正在停止 Web 和采集 Worker（PID $($Process.Id)）…"
     if (-not $Process.WaitForExit(45000)) {
-        throw "等待服务停止超时。请查看 $stderrLog，再用 -Stop 检查。"
+        throw "等待服务停止超时。请查看 $script:managedStderrLog，再用 -Stop 检查。"
     }
-    Remove-Item -LiteralPath $stateFile, $readyFile, $stopFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $script:managedStateFile, $script:managedReadyFile, $script:managedStopFile -Force -ErrorAction SilentlyContinue
     Write-Host '服务已停止。'
 }
 
@@ -105,7 +122,7 @@ function Publish-Frontend([string]$PreparedDist, [string]$PreviousDist) {
 
 function Start-ManagedService {
     Remove-Item -LiteralPath $readyFile, $stopFile -Force -ErrorAction SilentlyContinue
-    $serviceId = & $python -m wechat_archive --launch-managed $runtime
+    $serviceId = & $python -m wechat_mobile_office_archive --launch-managed $runtime
     if ($LASTEXITCODE -ne 0 -or $serviceId -notmatch '^\d+$') { throw '无法创建后台服务进程。' }
     $process = Get-Process -Id ([int]$serviceId) -ErrorAction SilentlyContinue
     if (-not $process) { throw "后台服务退出。请查看：$stderrLog" }
@@ -143,10 +160,10 @@ try {
     $process = Get-ManagedProcess
     if ($Status) {
         if (-not $process) { Write-Host '后台服务未运行。'; return }
-        if (Test-Path -LiteralPath $stopFile) { $state = '正在停止' }
-        elseif (Test-Path -LiteralPath $readyFile) { $state = '运行中' }
+        if (Test-Path -LiteralPath $script:managedStopFile) { $state = '正在停止' }
+        elseif (Test-Path -LiteralPath $script:managedReadyFile) { $state = '运行中' }
         else { $state = '正在启动' }
-        Write-Host "后台服务$state（PID $($process.Id)）。日志：$stderrLog"
+        Write-Host "后台服务$state（PID $($process.Id)）。日志：$script:managedStderrLog"
         return
     }
     if ($Stop) { Stop-ManagedService $process; return }
@@ -169,7 +186,7 @@ try {
     }
 
     if ($process) { Stop-ManagedService $process }
-    Invoke-Checked $python @('-m', 'wechat_archive', 'db', 'upgrade') '数据库升级失败'
+    Invoke-Checked $python @('-m', 'wechat_mobile_office_archive', 'db', 'upgrade') '数据库升级失败'
     if ($build) {
         Publish-Frontend $preparedDist $previousDist
         $published = $true

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from wechat_archive.collector.snapshot import (
+from wechat_mobile_office_archive.collector.snapshot import (
     SnapshotError,
     Snapshotter,
     apply_wal,
@@ -17,7 +17,7 @@ from wechat_archive.collector.snapshot import (
 
 def _make_synthetic_wal_db(tmp_path: Path) -> Path:
     """Build a plain DB plus a deterministic two-frame WAL."""
-    from wechat_archive.collector.snapshot import _wal_checksum
+    from wechat_mobile_office_archive.collector.snapshot import _wal_checksum
 
     db = tmp_path / "data.db"
     conn = sqlite3.connect(db)
@@ -145,7 +145,7 @@ def test_workspace_keeps_owned_directories_and_cleans_abandoned_ones(tmp_path, m
     import os
     import time
 
-    from wechat_archive.collector.workspace import snapshot_workspace
+    from wechat_mobile_office_archive.collector.workspace import snapshot_workspace
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
@@ -172,7 +172,7 @@ def test_short_wal_is_rejected(tmp_path):
 
 
 def test_exit_reports_cleanup_failure(tmp_path, monkeypatch):
-    from wechat_archive.collector import snapshot as snapshot_module
+    from wechat_mobile_office_archive.collector import snapshot as snapshot_module
 
     temp_dir = tmp_path / "temp"
     temp_dir.mkdir()
@@ -202,7 +202,7 @@ def test_source_change_during_copy_is_rejected(tmp_path, monkeypatch):
     conn.commit()
     conn.close()
 
-    import wechat_archive.collector.snapshot as snapshot_module
+    import wechat_mobile_office_archive.collector.snapshot as snapshot_module
 
     original_copy = snapshot_module.shutil.copy2
     calls = {"count": 0}

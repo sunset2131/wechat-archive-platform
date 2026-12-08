@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import (
     Account,
     Channel,
     ChannelSource,
@@ -14,7 +14,7 @@ from wechat_archive.db.models import (
     MediaWarmupJob,
     Message,
 )
-from wechat_archive.db.session import session_scope
+from wechat_mobile_office_archive.db.session import session_scope
 
 
 def _login(client):
@@ -90,7 +90,7 @@ def _seed_pending_image(db):
 
 
 def test_media_warmup_include_groups_false_skips_plan_parsing(db, client, monkeypatch):
-    import wechat_archive.media_warmup.plan as warmup_plan
+    import wechat_mobile_office_archive.media_warmup.plan as warmup_plan
 
     channel = _seed_pending_image(db)
 
@@ -140,7 +140,7 @@ def test_media_maintenance_concurrent_starts_are_serialized(db, client):
             ).all()
             for job in active:
                 job.status = "cancelled"
-        from wechat_archive.db.models import MediaBackfill
+        from wechat_mobile_office_archive.db.models import MediaBackfill
 
         active_backfills = session.scalars(
             select(MediaBackfill).where(
@@ -202,7 +202,7 @@ def test_media_warmup_requires_channel(db, client):
 
 
 def test_execute_warmup_completes_when_nothing_pending(db, client):
-    from wechat_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
+    from wechat_mobile_office_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
 
     channel = _seed_pending_image(db)
     job = MediaWarmupJob(
@@ -229,7 +229,7 @@ def test_execute_warmup_completes_when_nothing_pending(db, client):
 
 
 def test_media_warmup_and_backfill_are_mutually_exclusive(db, client):
-    from wechat_archive.db.models import MediaBackfill
+    from wechat_mobile_office_archive.db.models import MediaBackfill
 
     channel = _seed_pending_image(db)
     csrf = _login(client)
@@ -337,7 +337,7 @@ def test_stop_cancels_a_job_whose_lease_expired(db, client):
 
 
 def test_try_advisory_session_does_not_block(db):
-    from wechat_archive.db.session import advisory_session, try_advisory_session
+    from wechat_mobile_office_archive.db.session import advisory_session, try_advisory_session
 
     with advisory_session("warmup-test-lock"):
         with try_advisory_session("warmup-test-lock") as (session, acquired):
@@ -351,7 +351,7 @@ def test_try_advisory_session_does_not_block(db):
 def test_expired_lease_is_reclaimed_and_old_worker_stops(db):
     from datetime import timedelta
 
-    from wechat_archive.worker.media_warmup import _renew, _should_stop, claim_media_warmup
+    from wechat_mobile_office_archive.worker.media_warmup import _renew, _should_stop, claim_media_warmup
 
     channel = _seed_pending_image(db)
     job = MediaWarmupJob(
@@ -378,7 +378,7 @@ def test_expired_lease_is_reclaimed_and_old_worker_stops(db):
 def test_renew_extends_an_expired_scan_lease_while_owner_matches(db):
     from datetime import timedelta
 
-    from wechat_archive.worker.media_warmup import LEASE, _renew
+    from wechat_mobile_office_archive.worker.media_warmup import LEASE, _renew
 
     channel = _seed_pending_image(db)
     job = MediaWarmupJob(
@@ -430,7 +430,7 @@ def test_stop_requests_stop_for_a_live_job(db, client):
 def test_claim_waits_for_next_pass_at(db):
     from datetime import timedelta
 
-    from wechat_archive.worker.media_warmup import claim_media_warmup
+    from wechat_mobile_office_archive.worker.media_warmup import claim_media_warmup
 
     channel = _seed_pending_image(db)
     job = MediaWarmupJob(
@@ -456,8 +456,8 @@ def test_claim_waits_for_next_pass_at(db):
 def test_watch_pass_rearms_and_scans_incrementally(db, monkeypatch):
     from types import SimpleNamespace
 
-    import wechat_archive.worker.media_warmup as warmup_worker
-    from wechat_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
+    import wechat_mobile_office_archive.worker.media_warmup as warmup_worker
+    from wechat_mobile_office_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
 
     channel = _seed_pending_image(db)
     job = MediaWarmupJob(

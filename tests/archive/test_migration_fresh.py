@@ -10,8 +10,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from wechat_archive.config import BASE_DIR, get_settings
-from wechat_archive.services.channel_db import _role_name
+from wechat_mobile_office_archive.config import BASE_DIR, get_settings
+from wechat_mobile_office_archive.services.channel_db import _role_name
 
 FRESH_PREFIX = "wechat_message_test_fresh_"
 HEAD = "f82a1e8b7301"

@@ -11,19 +11,19 @@ import pytest
 from sqlalchemy import select, text, update
 
 from tests.archive.test_archive_queries import add_message, login, seed_channel
-from wechat_archive.api import exports
-from wechat_archive.api.channel_ports import _ChannelHandler, _ExclusiveHTTPServer
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.api import exports
+from wechat_mobile_office_archive.api.channel_ports import _ChannelHandler, _ExclusiveHTTPServer
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import (
     Channel,
     ChannelSource,
     MediaAsset,
     Message,
     MessageMedia,
 )
-from wechat_archive.db.session import session_scope
-from wechat_archive.services import message_visibility
-from wechat_archive.services.channel_db import create_channel_db, drop_channel_db
+from wechat_mobile_office_archive.db.session import session_scope
+from wechat_mobile_office_archive.services import message_visibility
+from wechat_mobile_office_archive.services.channel_db import create_channel_db, drop_channel_db
 
 
 def test_regex_intersection_pagination_and_errors_across_http(db, client):
@@ -188,10 +188,10 @@ def test_regex_timeout_rolls_back_and_connection_remains_usable(db, client, monk
         session.execute(text("SELECT pg_sleep(0.05)"))
 
     monkeypatch.setattr(message_visibility, "REGEX_TIMEOUT_MS", 1)
-    monkeypatch.setattr("wechat_archive.api.routes.prepare_regex_query", slow_query)
+    monkeypatch.setattr("wechat_mobile_office_archive.api.routes.prepare_regex_query", slow_query)
     path = f"/api/v1/channels/{channel.id}/messages"
     assert client.get(path, params={"conversation_id": conversation.id, "content_regex": "abc"}).status_code == 504
-    monkeypatch.setattr("wechat_archive.api.routes.prepare_regex_query", prepare)
+    monkeypatch.setattr("wechat_mobile_office_archive.api.routes.prepare_regex_query", prepare)
     monkeypatch.setattr(message_visibility, "REGEX_TIMEOUT_MS", 2000)
     assert client.get(path, params={"conversation_id": conversation.id}).status_code == 200
 

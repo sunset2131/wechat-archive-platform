@@ -16,16 +16,16 @@ from zipfile import ZipFile
 
 from sqlalchemy import delete, update
 
-from wechat_archive.api import exports
-from wechat_archive.api.channel_ports import _ChannelHandler, _ExclusiveHTTPServer
-from wechat_archive.archive.writer import upsert_messages
-from wechat_archive.collector.reader import find_message_tables, read_table_batch
-from wechat_archive.config import get_settings
-from wechat_archive.db.models import (
+from wechat_mobile_office_archive.api import exports
+from wechat_mobile_office_archive.api.channel_ports import _ChannelHandler, _ExclusiveHTTPServer
+from wechat_mobile_office_archive.archive.writer import upsert_messages
+from wechat_mobile_office_archive.collector.reader import find_message_tables, read_table_batch
+from wechat_mobile_office_archive.config import get_settings
+from wechat_mobile_office_archive.db.models import (
     Account, AdminUser, Channel, ChannelSource, Conversation, MediaAsset, Message, MessageMedia,
 )
-from wechat_archive.db.session import session_scope
-from wechat_archive.security import hash_password, hash_token
+from wechat_mobile_office_archive.db.session import session_scope
+from wechat_mobile_office_archive.security import hash_password, hash_token
 from wechat_cli.core.messages import collect_chat_history
 
 

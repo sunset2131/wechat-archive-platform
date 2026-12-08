@@ -1,6 +1,6 @@
 import logging
 
-from wechat_archive.logging import AccessLogWithoutQuery
+from wechat_mobile_office_archive.logging import AccessLogWithoutQuery
 
 
 def test_access_log_retains_path_and_status_without_search_values():

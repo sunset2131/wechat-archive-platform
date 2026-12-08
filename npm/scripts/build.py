@@ -38,6 +38,8 @@ def build_platform(platform: str):
 
     output_dir = PLATFORMS_DIR / platform / "bin"
     output_dir.mkdir(parents=True, exist_ok=True)
+    build_root = ROOT / ".artifacts" / "build"
+    build_root.mkdir(parents=True, exist_ok=True)
 
     print(f"\n{'='*60}")
     print(f"Building for {platform}...")
@@ -48,8 +50,8 @@ def build_platform(platform: str):
         "--onefile",
         "--name", "wechat-cli",
         "--distpath", str(output_dir),
-        "--workpath", str(ROOT / "build" / f"wechat-cli_{platform}"),
-        "--specpath", str(ROOT / "build"),
+        "--workpath", str(build_root / f"wechat-cli_{platform}"),
+        "--specpath", str(build_root),
         "--noconfirm",
         "--clean",
     ]
@@ -66,7 +68,7 @@ def build_platform(platform: str):
     for h in hidden:
         cmd.extend(["--hidden-import", h])
 
-    cmd.append(str(ROOT / "entry.py"))
+    cmd.append(str(ROOT / "scripts" / "entrypoints" / "entry.py"))
 
     print(f"[+] Running: {' '.join(cmd)}")
 

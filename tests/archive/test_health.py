@@ -6,8 +6,8 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
-from wechat_archive import main as main_module
-from wechat_archive.main import create_app
+from wechat_mobile_office_archive import main as main_module
+from wechat_mobile_office_archive.main import create_app
 
 
 def test_healthz(client):
@@ -30,7 +30,7 @@ def test_root_placeholder(client):
     response = client.get("/")
     assert response.status_code == 200
     if response.headers.get("content-type", "").startswith("application/json"):
-        assert response.json()["service"] == "wechat-archive"
+        assert response.json()["service"] == "wechat-mobile-office-archive"
     else:
         assert '<div id="app"></div>' in response.text
 

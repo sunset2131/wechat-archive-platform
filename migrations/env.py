@@ -5,8 +5,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from wechat_archive.db import models  # noqa: F401
-from wechat_archive.db.base import Base
+from wechat_mobile_office_archive.db import models  # noqa: F401
+from wechat_mobile_office_archive.db.base import Base
 
 config = context.config
 
@@ -17,7 +17,7 @@ x_args = context.get_x_argument(as_dictionary=True)
 configured_url = config.get_main_option("sqlalchemy.url")
 db_url = x_args.get("db_url") or configured_url
 if not db_url:
-    from wechat_archive.config import get_settings
+    from wechat_mobile_office_archive.config import get_settings
 
     db_url = get_settings().database_url
 config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))

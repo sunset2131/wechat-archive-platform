@@ -10,10 +10,10 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from wechat_archive.config import BASE_DIR, get_settings, reset_settings_cache
-from wechat_archive.db.models import AdminUser
-from wechat_archive.db.session import reset_engine, session_scope
-from wechat_archive.security import hash_password
+from wechat_mobile_office_archive.config import BASE_DIR, get_settings, reset_settings_cache
+from wechat_mobile_office_archive.db.models import AdminUser
+from wechat_mobile_office_archive.db.session import reset_engine, session_scope
+from wechat_mobile_office_archive.security import hash_password
 
 TEST_DB_URL = None
 
@@ -59,8 +59,8 @@ def test_database():
 
 @pytest.fixture()
 def client(monkeypatch):
-    from wechat_archive.api import security
-    from wechat_archive.main import create_app
+    from wechat_mobile_office_archive.api import security
+    from wechat_mobile_office_archive.main import create_app
 
     monkeypatch.setattr(security, "_attempts", defaultdict(deque))
     with TestClient(create_app()) as test_client:

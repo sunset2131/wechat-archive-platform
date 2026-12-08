@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 
-from wechat_archive.mobile_office.reader import (
+from wechat_mobile_office_archive.mobile_office.reader import (
     MobileOfficeAccount,
     MobileOfficeReader,
     MobileOfficeReadError,
@@ -192,7 +192,7 @@ def test_sqlcipher_open_error_closes_non_null_native_handle(tmp_path, monkeypatc
 
 
 def _stub_sqlcipher(monkeypatch, accepted: set[str], calls: list[str]):
-    from wechat_archive.mobile_office import reader as reader_module
+    from wechat_mobile_office_archive.mobile_office import reader as reader_module
 
     class Stub:
         def __init__(self, path, key, dll_path):
@@ -214,7 +214,7 @@ def _stub_sqlcipher(monkeypatch, accepted: set[str], calls: list[str]):
 
 
 def test_derives_the_working_credential_without_a_keys_file(tmp_path, monkeypatch) -> None:
-    from wechat_archive.mobile_office.credentials import derive_candidates
+    from wechat_mobile_office_archive.mobile_office.credentials import derive_candidates
 
     account_dir = tmp_path / "13800138000"
     account_dir.mkdir()

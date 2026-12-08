@@ -1,4 +1,4 @@
-"""Entry point: `python -m wechat_archive`."""
+"""Entry point: `python -m wechat_mobile_office_archive`."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def run_web(managed_dir: Path | None = None) -> None:
 
     settings = get_settings()
     config = uvicorn.Config(
-        "wechat_archive.main:app",
+        "wechat_mobile_office_archive.main:app",
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
@@ -98,7 +98,7 @@ def launch_managed_service(control_dir: Path) -> None:
         (control_dir / "stderr.log").open("wb") as stderr,
     ):
         process = subprocess.Popen(
-            [sys.executable, "-u", "-X", "utf8", "-m", "wechat_archive", "--managed-dir", str(control_dir)],
+            [sys.executable, "-u", "-X", "utf8", "-m", "wechat_mobile_office_archive", "--managed-dir", str(control_dir)],
             stdin=subprocess.DEVNULL,
             stdout=stdout,
             stderr=stderr,
@@ -113,7 +113,7 @@ def _start_worker(stop_event) -> multiprocessing.Process:
     from .worker.loop import run_worker
 
     process = multiprocessing.Process(
-        target=run_worker, args=(stop_event,), name="wechat-archive-worker"
+        target=run_worker, args=(stop_event,), name="wechat-mobile-office-archive-worker"
     )
     process.start()
     return process
@@ -148,7 +148,7 @@ def _stop_worker(
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="wechat-archive")
+    parser = argparse.ArgumentParser(prog="wechat-mobile-office-archive")
     parser.add_argument("--web-only", action="store_true", help="only run Web/API")
     parser.add_argument("--worker-only", action="store_true", help="only run collector worker")
     parser.add_argument("--managed-dir", type=Path, help=argparse.SUPPRESS)

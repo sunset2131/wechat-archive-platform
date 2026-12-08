@@ -7,10 +7,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
-from wechat_archive.archive.service import CollectionStats
-from wechat_archive.db.models import Account, Channel, ChannelRun
-from wechat_archive.db.session import session_scope
-from wechat_archive.worker.scheduler import (
+from wechat_mobile_office_archive.archive.service import CollectionStats
+from wechat_mobile_office_archive.db.models import Account, Channel, ChannelRun
+from wechat_mobile_office_archive.db.session import session_scope
+from wechat_mobile_office_archive.worker.scheduler import (
     RunOutcome,
     _in_window,
     claim_run,
@@ -166,7 +166,7 @@ def test_lease_generation_mismatch_rejects_finish(db):
     run = claim_run(db, "worker-1", now)
     run.lease_generation = 99
     db.flush()
-    from wechat_archive.worker.scheduler import CollectionStats, RunOutcome
+    from wechat_mobile_office_archive.worker.scheduler import CollectionStats, RunOutcome
 
     with __import__("pytest").raises(RuntimeError):
         finish_run(
@@ -185,7 +185,7 @@ def test_expired_lease_cannot_finish(db):
     run = claim_run(db, "worker-1", now)
     run.lease_expires_at = now - timedelta(seconds=1)
     db.flush()
-    from wechat_archive.worker.scheduler import CollectionStats, RunOutcome
+    from wechat_mobile_office_archive.worker.scheduler import CollectionStats, RunOutcome
 
     with __import__("pytest").raises(RuntimeError):
         finish_run(

@@ -6,8 +6,8 @@ from contextlib import closing
 
 from sqlalchemy import select
 
-from wechat_archive.archive.metadata import sync_metadata
-from wechat_archive.db.models import Account, Contact, Conversation
+from wechat_mobile_office_archive.archive.metadata import sync_metadata
+from wechat_mobile_office_archive.db.models import Account, Contact, Conversation
 
 
 def _make_meta_dbs(tmp_path):
