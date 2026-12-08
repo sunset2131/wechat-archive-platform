@@ -37,7 +37,14 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments, [string]$Failure
 function Invoke-PythonScript([string]$Script, [string[]]$ScriptArguments) {
     $encodedScript = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script))
     $bootstrap = 'import base64,sys;exec(base64.b64decode(sys.argv[1]))'
-    Push-Location -LiteralPath $env:TEMP
+    $scriptLocation = $env:TEMP
+    if ([string]::IsNullOrWhiteSpace($scriptLocation) -or -not (Test-Path -LiteralPath $scriptLocation -PathType Container)) {
+        $scriptLocation = $env:SystemRoot
+    }
+    if ([string]::IsNullOrWhiteSpace($scriptLocation) -or -not (Test-Path -LiteralPath $scriptLocation -PathType Container)) {
+        throw '找不到可用于 Python 环境探测的临时目录或 Windows 目录。'
+    }
+    Push-Location -LiteralPath $scriptLocation
     try {
         $output = @(& $python -c $bootstrap $encodedScript @ScriptArguments)
         $exitCode = $LASTEXITCODE
@@ -180,6 +187,7 @@ function Initialize-Python {
     }
     $pythonProbe = @'
 import json
+import base64
 import sys
 import sysconfig
 from importlib import metadata
@@ -215,7 +223,8 @@ for name in ('wechat_cli', 'wechat_mobile_office_archive'):
     origin = Path(spec.origin).resolve()
     if not origin.is_relative_to(project_root):
         source_root = origin.parent.parent
-        print(f'stale-source={source_root}')
+        encoded_root = base64.b64encode(str(source_root).encode('utf-8')).decode('ascii')
+        print(f'stale-source-b64={encoded_root}')
 
 archive_distribution = next(
     (
@@ -269,8 +278,11 @@ sys.exit(
         }
         $staleSources = @(
             $probeOutput |
-                Where-Object { $_ -like 'stale-source=*' } |
-                ForEach-Object { $_.Substring('stale-source='.Length) }
+                Where-Object { $_ -like 'stale-source-b64=*' } |
+                ForEach-Object {
+                    $encodedRoot = $_.Substring('stale-source-b64='.Length)
+                    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedRoot))
+                }
         )
         if ($staleSources.Count -gt 0) {
             $cleanupLegacyPaths = @'
@@ -283,14 +295,27 @@ site_packages = Path(sysconfig.get_path('purelib')).resolve()
 stale_roots = {Path(value).resolve() for value in sys.argv[2:]}
 
 def is_stale_path(value):
-    value = value.strip()
-    if not value or value.startswith('#') or value.startswith('import '):
-        return False
-    try:
-        path = Path(value.strip('"')).resolve()
-    except (OSError, ValueError):
-        return False
-    return any(path == root or root in path.parents for root in stale_roots)
+    if isinstance(value, bytes):
+        candidates = {
+            value.decode('utf-8', errors='surrogateescape'),
+            value.decode(locale_encoding, errors='surrogateescape'),
+        }
+    else:
+        candidates = {value}
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate or candidate.startswith('#') or candidate.startswith('import '):
+            continue
+        try:
+            path = Path(candidate.strip('"'))
+            if not path.is_absolute():
+                path = site_packages / path
+            path = path.resolve()
+        except (OSError, ValueError):
+            continue
+        if any(path == root or root in path.parents for root in stale_roots):
+            return True
+    return False
 
 locale_encoding = __import__('locale').getpreferredencoding(False)
 for path_file in site_packages.glob('*.pth'):
@@ -303,7 +328,7 @@ for path_file in site_packages.glob('*.pth'):
     kept = [
         line
         for line in lines
-        if not is_stale_path(line.decode(locale_encoding, errors='surrogateescape'))
+        if not is_stale_path(line)
     ]
     if kept != lines:
         if kept:
@@ -313,7 +338,7 @@ for path_file in site_packages.glob('*.pth'):
 
 for egg_link in site_packages.glob('*.egg-link'):
     try:
-        target = next((line for line in egg_link.read_text(encoding=locale_encoding, errors='surrogateescape').splitlines() if line.strip()), '')
+        target = next((line for line in egg_link.read_bytes().splitlines() if line.strip()), b'')
     except OSError:
         continue
     if target and is_stale_path(target):
