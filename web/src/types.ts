@@ -1,5 +1,12 @@
 export interface User { id: number; username: string }
-export interface Account { id: number; wxid: string; display_name: string }
+/** Archive source kind of an account. Legacy responses without a value mean "wechat". */
+export type AccountSourceType = "wechat" | "mobile_office";
+export interface Account {
+  id: number;
+  wxid: string;
+  display_name: string;
+  source_type?: AccountSourceType;
+}
 export interface ChannelApiAccess {
   share_main_port: boolean;
   main_port_ready: boolean;

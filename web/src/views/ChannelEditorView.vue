@@ -8,11 +8,13 @@ import {
   Check,
   Globe2,
   Info,
+  MessageCircle,
   RefreshCw,
   Regex,
   Save,
   Search,
   Server,
+  Smartphone,
   Users,
   X,
 } from "lucide-vue-next";
@@ -28,6 +30,13 @@ import {
 import { closeAllTransientOverlays } from "../modal";
 import { clearElementInert, markElementInert } from "../motion";
 import type { Account, Channel, Conversation } from "../types";
+import {
+  accountOptionLabel,
+  accountSourceMeta,
+  groupAccountsBySource,
+  metadataSyncDetail,
+  type MetadataSyncResult,
+} from "../source";
 import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
@@ -86,6 +95,51 @@ const form = reactive({
 });
 
 const regexLength = computed(() => countCodePoints(form.content_regex));
+const selectedAccount = computed(
+  () => accounts.value.find((item) => item.id === form.account_id) ?? null,
+);
+const selectedSourceMeta = computed(() => accountSourceMeta(selectedAccount.value?.source_type));
+const accountSourceGroups = computed(() => groupAccountsBySource(accounts.value));
+const sourceIsMobileOffice = computed(() => selectedSourceMeta.value.id === "mobile_office");
+const sourceKindOptions = computed(() =>
+  sourceIsMobileOffice.value
+    ? ([
+        { id: "all", label: "全部群聊" },
+        { id: "selected", label: `已选(${selected.value.size})` },
+      ] as const)
+    : ([
+        { id: "all", label: "全部" },
+        { id: "group", label: "群聊" },
+        { id: "private", label: "私聊" },
+        { id: "selected", label: `已选(${selected.value.size})` },
+      ] as const),
+);
+const sourceSearchPlaceholder = computed(() =>
+  sourceIsMobileOffice.value
+    ? "搜索群名称或群 ID..."
+    : "搜索备注、昵称或 wxid...",
+);
+const sourceWhitelistTitle = computed(() =>
+  sourceIsMobileOffice.value ? "群聊白名单" : "会话白名单",
+);
+const sourceWhitelistEmpty = computed(() => {
+  if (kind.value === "selected") {
+    return sourceIsMobileOffice.value
+      ? "尚未勾选任何白名单群聊"
+      : "尚未勾选任何白名单会话";
+  }
+  return sourceIsMobileOffice.value
+    ? "没有匹配的群聊，点击上方「同步群聊」从本机移动办公客户端刷新。"
+    : "没有匹配的会话，点击上方「同步联系人」从本机微信库刷新。";
+});
+const sourceLoadMoreLabel = computed(() =>
+  sourceIsMobileOffice.value ? "加载更多群聊" : "加载更多会话",
+);
+const channelPageDescription = computed(() =>
+  sourceIsMobileOffice.value
+    ? "配置采集白名单群聊、定时执行计划与只读 API 接入方式"
+    : "配置采集白名单会话、定时执行计划与只读 API 接入方式",
+);
 const regexOverLimit = computed(() => regexLength.value > CONTENT_REGEX_MAX_LENGTH);
 const regexHasNul = computed(() => hasNulCharacter(form.content_regex));
 const regexHasContent = computed(() => form.content_regex.trim().length > 0);
@@ -291,6 +345,9 @@ function scheduleSearch() {
 
 function onAccountChange() {
   if (channelId.value) return;
+  if (sourceIsMobileOffice.value && (kind.value === "private" || kind.value === "group")) {
+    kind.value = "all";
+  }
   selected.value = new Set();
   selectedItems.value = new Map();
   conversations.value = [];
@@ -359,24 +416,24 @@ onUnmounted(() => {
 
 async function syncContacts() {
   if (!form.account_id) {
-    error.value = "请先选择微信账号";
+    error.value = `请先选择${selectedSourceMeta.value.accountLabel}`;
     return;
   }
   syncing.value = true;
   error.value = "";
   try {
-    const res = await api<{ contacts: number; conversations: number }>(
+    const res = await api<MetadataSyncResult>(
       `/accounts/${form.account_id}/sync-metadata`,
       { method: "POST" },
     );
     ui.success(
-      "联系人与会话同步完成",
-      `已同步 ${res.conversations} 个会话、${res.contacts} 位联系人`,
+      selectedSourceMeta.value.syncSuccessTitle,
+      metadataSyncDetail(selectedSourceMeta.value.id, res),
     );
     if (kind.value === "selected") kind.value = "all";
     await loadConversations(true);
   } catch (e) {
-    ui.error("同步联系人失败", (e as Error).message);
+    ui.error(selectedSourceMeta.value.syncFailureTitle, (e as Error).message);
   } finally {
     syncing.value = false;
   }
@@ -386,7 +443,7 @@ async function save() {
   error.value = "";
   regexError.value = "";
   if (!form.name.trim() || !form.account_id) {
-    error.value = "请填写通道名称并选择微信账号";
+    error.value = `请填写通道名称并选择${selectedSourceMeta.value.accountLabel}`;
     return;
   }
   if (!loaded.value || listLoading.value || listError.value) {
@@ -513,7 +570,7 @@ async function closeCreated() {
             {{ channelId ? "编辑通道配置" : "新建归档通道" }}
           </h1>
           <p class="md-body-sm mt-0.5 text-on-surface-variant">
-            配置采集白名单会话、定时执行计划与只读 API 接入方式
+            {{ channelPageDescription }}
           </p>
         </div>
       </div>
@@ -569,7 +626,7 @@ async function closeCreated() {
         <!-- Section 1: Basic Identity -->
         <section class="md-card p-5 sm:p-6">
           <h2 class="md-title-md text-on-surface">基本身份</h2>
-          <p class="md-body-sm mt-0.5 text-on-surface-variant">命名此归档通道并关联本机微信账号</p>
+          <p class="md-body-sm mt-0.5 text-on-surface-variant">命名此归档通道并关联本机{{ selectedSourceMeta.label }}账号</p>
 
           <div class="mt-5 grid gap-4 sm:grid-cols-2">
             <div class="space-y-1.5">
@@ -583,19 +640,47 @@ async function closeCreated() {
             </div>
 
             <div class="space-y-1.5">
-              <label for="ch-account" class="md-label-md block text-on-surface-variant">所属微信账号</label>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label for="ch-account" class="md-label-md block text-on-surface-variant">
+                  所属{{ selectedSourceMeta.accountLabel }}
+                </label>
+                <span
+                  data-testid="account-source-badge"
+                  class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                  :class="
+                    sourceIsMobileOffice
+                      ? 'bg-tertiary-container text-on-tertiary-container'
+                      : 'bg-surface-high text-on-surface-variant'
+                  "
+                  :aria-label="`账号来源：${selectedSourceMeta.label}`"
+                >
+                  <Smartphone v-if="sourceIsMobileOffice" class="h-3 w-3 shrink-0" />
+                  <MessageCircle v-else class="h-3 w-3 shrink-0" />
+                  <span>{{ selectedSourceMeta.label }}</span>
+                </span>
+              </div>
               <select
                 id="ch-account"
                 v-model.number="form.account_id"
                 class="md-select w-full"
                 :disabled="!!channelId"
+                aria-describedby="ch-account-source"
                 @change="onAccountChange"
               >
                 <option v-if="!accounts.length" :value="0">未发现已初始化账号</option>
-                <option v-for="account in accounts" :key="account.id" :value="account.id">
-                  {{ account.display_name || account.wxid }}
-                </option>
+                <optgroup
+                  v-for="group in accountSourceGroups"
+                  :key="group.source"
+                  :label="group.meta.label"
+                >
+                  <option v-for="account in group.accounts" :key="account.id" :value="account.id">
+                    {{ accountOptionLabel(account) }}
+                  </option>
+                </optgroup>
               </select>
+              <p id="ch-account-source" class="text-[11.5px] leading-relaxed text-on-surface-variant">
+                {{ selectedSourceMeta.description }}<template v-if="channelId">；编辑现有通道时来源与账号不可更改</template>
+              </p>
             </div>
 
             <div class="space-y-1.5 sm:col-span-2">
@@ -953,19 +1038,21 @@ async function closeCreated() {
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <Users class="h-4 w-4 text-primary" />
-              <h2 class="md-title-sm text-on-surface">会话白名单</h2>
+              <h2 class="md-title-sm text-on-surface">{{ sourceWhitelistTitle }}</h2>
               <span class="tabular rounded-full bg-primary-container px-2.5 py-0.5 font-mono text-[11px] font-bold text-on-primary-container">
                 已选 {{ selected.size }}
               </span>
             </div>
             <button
               type="button"
+              data-testid="sync-metadata-button"
               class="md-btn-tonal md-btn-sm"
               :disabled="syncing || !form.account_id"
+              :aria-label="`${selectedSourceMeta.syncActionLabel}（${selectedSourceMeta.label}）`"
               @click="syncContacts"
             >
               <RefreshCw class="h-3.5 w-3.5" :class="syncing ? 'animate-spin' : ''" />
-              同步联系人
+              {{ selectedSourceMeta.syncActionLabel }}
             </button>
           </div>
 
@@ -974,7 +1061,7 @@ async function closeCreated() {
             <input
               v-model="query"
               class="md-search-pill py-1.5 pl-10 pr-8"
-              placeholder="搜索备注、昵称或 wxid..."
+              :placeholder="sourceSearchPlaceholder"
             />
             <button
               v-if="query"
@@ -990,12 +1077,7 @@ async function closeCreated() {
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="md-connected-group">
               <button
-                v-for="opt in [
-                  { id: 'all', label: '全部' },
-                  { id: 'group', label: '群聊' },
-                  { id: 'private', label: '私聊' },
-                  { id: 'selected', label: `已选(${selected.size})` },
-                ] as const"
+                v-for="opt in sourceKindOptions"
                 :key="opt.id"
                 type="button"
                 class="md-connected-item px-2.5 py-1 text-[11.5px]"
@@ -1076,11 +1158,7 @@ async function closeCreated() {
             v-else-if="!visibleConversations.length"
             class="px-5 py-12 text-center text-[12.5px] leading-relaxed text-on-surface-variant"
           >
-            {{
-              kind === "selected"
-                ? "尚未勾选任何白名单会话"
-                : "没有匹配的会话，点击上方「同步联系人」从本机微信库刷新。"
-            }}
+            {{ sourceWhitelistEmpty }}
           </div>
         </div>
 
@@ -1093,7 +1171,7 @@ async function closeCreated() {
             class="md-btn-tonal md-btn-sm w-full justify-center"
             @click="loadConversations(false)"
           >
-            加载更多会话
+            {{ sourceLoadMoreLabel }}
           </button>
         </div>
       </section>

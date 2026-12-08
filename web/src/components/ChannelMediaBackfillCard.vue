@@ -9,7 +9,8 @@ import {
   RotateCw,
   X,
 } from "lucide-vue-next";
-import type { MediaBackfillJob } from "../types";
+import type { AccountSourceType, MediaBackfillJob } from "../types";
+import { accountSourceLabel, sourceSupportsMediaTools } from "../source";
 import {
   backfillCountBadges,
   backfillStatusLabel,
@@ -36,6 +37,7 @@ const props = withDefaults(
     compact?: boolean;
     closable?: boolean;
     showRefreshChat?: boolean;
+    sourceType?: AccountSourceType;
   }>(),
   {
     loading: false,
@@ -45,6 +47,7 @@ const props = withDefaults(
     compact: false,
     closable: false,
     showRefreshChat: false,
+    sourceType: "wechat",
   },
 );
 
@@ -66,6 +69,8 @@ const allowStart = computed(() => canStartBackfill(props.job));
 const allowPause = computed(() => canPauseBackfill(props.job));
 const allowResume = computed(() => canResumeBackfill(props.job));
 const showRetryButton = computed(() => shouldOfferRetryBackfill(props.job));
+const mediaToolsSupported = computed(() => sourceSupportsMediaTools(props.sourceType));
+const sourceLabel = computed(() => accountSourceLabel(props.sourceType));
 
 const progressTone = computed(() => {
   if (props.job?.status === "failed") return "danger" as const;
@@ -100,6 +105,29 @@ function badgeClass(tone: string) {
     :class="compact ? 'px-4 py-3' : 'p-4 sm:p-5'"
     aria-label="通道历史图片回填控制"
   >
+    <div
+      v-if="!mediaToolsSupported"
+      data-testid="media-backfill-unsupported"
+      class="flex items-start gap-3"
+      role="note"
+    >
+      <div
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-surface-lowest text-on-surface-variant"
+      >
+        <Images class="h-4 w-4" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="md-title-sm text-on-surface">历史图片回填</h3>
+          <StatusPill tone="neutral" label="移动办公不可用" size="xs" />
+        </div>
+        <p class="mt-0.5 text-[12px] leading-relaxed text-on-surface-variant">
+          {{ sourceLabel }}来源仅归档文本和消息类型占位，不提供本机历史图片回填；相关后台接口会拒绝媒体任务。
+        </p>
+      </div>
+    </div>
+
+    <template v-else>
     <!-- Header & Primary Controls -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex min-w-0 flex-wrap items-center gap-3">
@@ -269,5 +297,6 @@ function badgeClass(tone: string) {
     <p v-else-if="compact" class="mt-2.5 text-[12px] leading-relaxed text-on-surface-variant">
       尚未为本通道运行过历史图片回填。点击「开始回填」将仅扫描当前白名单内已归档的图片消息，可随时暂停并在服务重启后从检查点继续。
     </p>
+    </template>
   </section>
 </template>

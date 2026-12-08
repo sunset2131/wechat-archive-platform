@@ -304,7 +304,14 @@ export function computeMediaFrameSize(
   };
 }
 
-export function estimateMessageRowHeight(message: Message, grouped: boolean): number {
+export function estimateMessageRowHeight(
+  message: Message,
+  grouped: boolean,
+  options: { plainText?: boolean } = {},
+): number {
+  // Mobile Office messages are plain text/type placeholders: no image frame or
+  // legacy WeChat image card is rendered, so use the regular text estimate.
+  if (options.plainText) return grouped ? 54 : 84;
   const resolved = resolveMessageMedia(message);
   if (resolved.length > 0) {
     const mediaHeight = resolved.reduce((acc, item) => {

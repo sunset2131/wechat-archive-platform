@@ -25,7 +25,13 @@ import {
   X,
 } from "lucide-vue-next";
 import { api } from "../api";
-import type { Conversation, Message, MessageFilterParams, MessagePage } from "../types";
+import type {
+  AccountSourceType,
+  Conversation,
+  Message,
+  MessageFilterParams,
+  MessagePage,
+} from "../types";
 import {
   buildChatRows,
   canRequestOlder,
@@ -36,6 +42,8 @@ import {
   selectAnchorMessage,
   senderAvatarClass,
 } from "../chat";
+import { classifyMobileOfficeMessage } from "../mobileOffice";
+import { isMobileOfficeSource } from "../source";
 import {
   accumulateScopedSenderSuggestions,
   buildMessagesQueryParams,
@@ -77,7 +85,16 @@ const props = defineProps<{
   channelContentRegexEnabled?: boolean;
   channelContentRegex?: string | null;
   channelVisibilityVersion?: number | null;
+  sourceType?: AccountSourceType;
 }>();
+
+const mobileOfficeSource = computed(() => isMobileOfficeSource(props.sourceType));
+
+function classifyForSource(message: Message) {
+  return mobileOfficeSource.value
+    ? classifyMobileOfficeMessage(message)
+    : classifyMessage(message);
+}
 
 const emit = defineEmits<{
   "filters-change": [payload: { draft: MessageFilterDraft; filters: MessageFilterParams }];
@@ -162,6 +179,9 @@ const listRows = computed(() =>
 
 const resolvedMediaMap = computed(() => {
   const map = new Map<number, ResolvedImageMedia[]>();
+  // Mobile Office never exposes attachments: no media card, lightbox item, or
+  // media metadata row may be derived from its archived type placeholders.
+  if (mobileOfficeSource.value) return map;
   for (const msg of visibleMessages.value) {
     const resolved = resolveMessageMedia(msg);
     if (resolved.length > 0) map.set(msg.id, resolved);
@@ -175,7 +195,7 @@ const lightboxItems = computed<LightboxImageItem[]>(() => {
     const items = resolvedMediaMap.value.get(msg.id);
     if (!items?.length) continue;
     const senderName = msg.sender_display_name || msg.sender_username || "未知发送者";
-    const classified = classifyMessage(msg);
+    const classified = classifyForSource(msg);
     for (const item of items) {
       if (!item.previewUrl) continue;
       result.push({
@@ -207,6 +227,7 @@ function messageMedia(message: Message): ResolvedImageMedia[] {
 }
 
 function hasImagePresentation(message: Message): boolean {
+  if (mobileOfficeSource.value) return false;
   return messageMedia(message).length > 0 || classifyMessage(message).kind === "image";
 }
 
@@ -267,7 +288,9 @@ const virtualizer = useVirtualizer(
       estimateSize: (index: number) => {
         const row = items[index];
         if (!row || row.kind === "date") return 48;
-        return estimateMessageRowHeight(row.message, row.grouped);
+        return estimateMessageRowHeight(row.message, row.grouped, {
+          plainText: mobileOfficeSource.value,
+        });
       },
       getItemKey: (index: number) => items[index]?.key ?? index,
       overscan: 10,
@@ -1231,7 +1254,7 @@ defineExpose({
                   class="max-w-[85%] rounded-full bg-surface-container px-3.5 py-1 text-center text-[11.5px] font-medium text-on-surface-variant"
                   :title="formatAbsolute(item.row.message.create_time, { timeZone: timezone, seconds: true })"
                 >
-                  {{ classifyMessage(item.row.message).body }}
+                  {{ classifyForSource(item.row.message).body }}
                 </div>
               </div>
 
@@ -1304,14 +1327,15 @@ defineExpose({
                           :legacy-image="messageMedia(item.row.message).length === 0"
                           :sender-name="item.row.message.sender_display_name || item.row.message.sender_username || '未知发送者'"
                           :is-self="item.row.message.is_self"
-                          :caption="classifyMessage(item.row.message).body"
+                          :caption="classifyForSource(item.row.message).body"
                           @open-preview="openLightbox"
                         />
                       </template>
                       <template v-else>
                         <ChatMessageBody
-                          :classified="classifyMessage(item.row.message)"
+                          :classified="classifyForSource(item.row.message)"
                           :is-self="item.row.message.is_self"
+                          :source-type="mobileOfficeSource ? 'mobile_office' : 'wechat'"
                         />
                       </template>
                     </div>

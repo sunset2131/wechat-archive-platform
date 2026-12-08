@@ -8,7 +8,8 @@ import {
   Timer,
   Waypoints,
 } from "lucide-vue-next";
-import type { MediaWarmupPlan } from "../types";
+import type { AccountSourceType, MediaWarmupPlan } from "../types";
+import { accountSourceLabel, sourceSupportsMediaTools } from "../source";
 import {
   isWarmupActive,
   isWarmupStopping,
@@ -36,6 +37,7 @@ const props = withDefaults(
     error?: string;
     walkConversation?: string | null;
     timezone?: string;
+    sourceType?: AccountSourceType;
   }>(),
   {
     loading: false,
@@ -43,6 +45,7 @@ const props = withDefaults(
     error: "",
     walkConversation: null,
     timezone: "Asia/Shanghai",
+    sourceType: "wechat",
   },
 );
 
@@ -59,6 +62,8 @@ const groups = computed(() => warmupGroups(props.plan));
 const progress = computed(() => warmupProgress(job.value));
 const minutes = ref(15);
 const command = computed(() => walkCommand(props.walkConversation));
+const mediaToolsSupported = computed(() => sourceSupportsMediaTools(props.sourceType));
+const sourceLabel = computed(() => accountSourceLabel(props.sourceType));
 
 const progressTone = computed(() => {
   if (job.value?.status === "failed") return "danger" as const;
@@ -94,6 +99,29 @@ const updatedLabel = computed(() => {
 
 <template>
   <section class="md-card-filled overflow-hidden" aria-label="客户端图片补采">
+    <div
+      v-if="!mediaToolsSupported"
+      data-testid="media-warmup-unsupported"
+      class="flex items-start gap-3 p-4 sm:p-5"
+      role="note"
+    >
+      <div
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-surface-container text-on-surface-variant"
+      >
+        <CloudDownload class="h-5 w-5" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="md-title-sm text-on-surface">客户端图片补采</h3>
+          <StatusPill tone="neutral" label="移动办公不可用" size="xs" />
+        </div>
+        <p class="md-body-sm mt-0.5 text-on-surface-variant">
+          {{ sourceLabel }}来源仅归档文本和消息类型占位，不提供客户端图片补采或微信查看器走查。
+        </p>
+      </div>
+    </div>
+
+    <template v-else>
     <div class="p-4 sm:p-5">
       <div class="flex items-start justify-between gap-3">
         <div class="flex min-w-0 flex-1 items-center gap-3">
@@ -241,5 +269,6 @@ const updatedLabel = computed(() => {
         副作用：打开会话会把消息标为已读。
       </p>
     </div>
+    </template>
   </section>
 </template>

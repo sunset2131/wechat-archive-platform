@@ -34,6 +34,9 @@ export type MessageVisualKind =
   | "link"
   | "quote"
   | "sticker"
+  | "contact"
+  | "location"
+  | "unknown"
   | "text";
 
 export interface ClassifiedQuote {

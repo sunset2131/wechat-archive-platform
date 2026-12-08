@@ -485,7 +485,9 @@ describe("channel visibility regex UI integration", () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url === "/api/v1/accounts") {
-          return jsonResponse([{ id: 1, wxid: "wxid_owner", display_name: "主号" }]);
+          return jsonResponse([
+            { id: 1, wxid: "wxid_owner", display_name: "主号", source_type: "wechat" },
+          ]);
         }
         if (url === "/api/v1/channels/7") {
           return jsonResponse(
@@ -525,6 +527,9 @@ describe("channel visibility regex UI integration", () => {
 
       const html512 = mounted.renderHtml();
       expect(html512).toContain('id="ch-content-regex"');
+      expect(html512).toContain("所属微信账号");
+      expect(html512).toContain("同步联系人");
+      expect(html512).toContain("会话白名单");
       expect(html512).toContain("transition-[border-color,box-shadow]");
       expect(html512).not.toMatch(/maxlength=/i);
       expect(html512).toContain("512 / 512");

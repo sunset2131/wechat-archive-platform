@@ -11,6 +11,7 @@ import {
   Download,
   Images,
   KeyRound,
+  MessageCircle,
   MessageSquareText,
   PanelLeft,
   PanelRight,
@@ -20,11 +21,13 @@ import {
   Regex,
   Search,
   ShieldCheck,
+  Smartphone,
   X,
   Zap,
 } from "lucide-vue-next";
 import { api, formatDuration, statusLabel, statusTone } from "../api";
 import type {
+  Account,
   Channel,
   ChannelSourceItem,
   MediaBackfillJob,
@@ -51,6 +54,7 @@ import {
   isBackfillActive,
 } from "../media";
 import { isWarmupActive } from "../warmup";
+import { accountSourceMeta, normalizeAccountSource, sourceSupportsMediaTools } from "../source";
 import { runStartDisplay, scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
@@ -92,6 +96,7 @@ const isDesktop = useIsDesktop();
 
 const channelId = computed(() => Number(route.params.id));
 const channel = ref<Channel | null>(null);
+const accounts = ref<Account[]>([]);
 const allowPartialSnapshot = ref(false);
 const sources = ref<ChannelSourceItem[]>([]);
 const runs = ref<Run[]>([]);
@@ -171,6 +176,37 @@ const credential = ref<{
 } | null>(null);
 
 const timeZone = computed(() => channel.value?.timezone || "Asia/Shanghai");
+const channelAccount = computed(
+  () => accounts.value.find((item) => item.id === channel.value?.account_id) ?? null,
+);
+const channelSource = computed(() => normalizeAccountSource(channelAccount.value?.source_type));
+const channelSourceMeta = computed(() => accountSourceMeta(channelSource.value));
+const mediaToolsSupported = computed(() => sourceSupportsMediaTools(channelSource.value));
+const mobileOfficeChannel = computed(() => channelSource.value === "mobile_office");
+const sourceListLabel = computed(() =>
+  mobileOfficeChannel.value ? "群聊列表" : "会话列表",
+);
+const sourceWhitelistLabel = computed(() =>
+  mobileOfficeChannel.value ? "白名单群聊" : "白名单会话",
+);
+const sourceSearchPlaceholder = computed(() =>
+  mobileOfficeChannel.value
+    ? "按群名称或群 ID 搜索..."
+    : "按会话名称或微信 username 搜索...",
+);
+const sourceSearchAriaLabel = computed(() =>
+  mobileOfficeChannel.value
+    ? "按群名称或群 ID 搜索白名单群聊"
+    : "按会话名称或微信 username 搜索白名单会话",
+);
+const sourceEmptyText = computed(() =>
+  mobileOfficeChannel.value
+    ? "白名单为空，请先编辑通道添加群聊"
+    : "白名单为空，请先编辑通道添加会话",
+);
+const sourceNoMatchText = computed(() =>
+  mobileOfficeChannel.value ? "没有匹配的群聊" : "没有匹配的会话",
+);
 const lastRun = computed(() =>
   channel.value ? scheduleLast(channel.value.last_run_at, channel.value.timezone, now.value) : null,
 );
@@ -269,6 +305,13 @@ function scheduleWarmupPoll(id: number, token: number) {
 }
 
 async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) {
+  if (!mediaToolsSupported.value) {
+    warmupLoading.value = false;
+    warmupError.value = "";
+    warmupPlan.value = null;
+    stopWarmupPolling();
+    return;
+  }
   const id = channelId.value;
   if (!id) return;
   const token = ++warmupToken;
@@ -312,6 +355,7 @@ async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) 
 }
 
 async function startWarmup(mode: "sweep" | "watch", minutes: number) {
+  if (!mediaToolsSupported.value) return;
   const target = channel.value;
   if (!target || warmupBusy.value) return;
   warmupBusy.value = true;
@@ -340,6 +384,7 @@ async function startWarmup(mode: "sweep" | "watch", minutes: number) {
 }
 
 async function stopWarmup() {
+  if (!mediaToolsSupported.value) return;
   const target = channel.value;
   if (!target || warmupBusy.value) return;
   warmupBusy.value = true;
@@ -367,6 +412,14 @@ async function stopWarmup() {
 }
 
 async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } = {}) {
+  if (!mediaToolsSupported.value) {
+    backfillLoading.value = false;
+    backfillError.value = "";
+    backfillJob.value = null;
+    backfillDrawerOpen.value = false;
+    stopBackfillPolling();
+    return;
+  }
   const id = channelId.value;
   if (!id) return;
   const token = ++backfillToken;
@@ -405,6 +458,7 @@ async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } 
 }
 
 async function startBackfill(retryFailed = false) {
+  if (!mediaToolsSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -432,6 +486,7 @@ async function startBackfill(retryFailed = false) {
 }
 
 async function pauseBackfill() {
+  if (!mediaToolsSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -454,6 +509,7 @@ async function pauseBackfill() {
 }
 
 async function resumeBackfill() {
+  if (!mediaToolsSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -486,13 +542,15 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const [detail, sourceList, runList, snapshotPolicy] = await Promise.all([
+    const [detail, sourceList, runList, snapshotPolicy, accountList] = await Promise.all([
       api<Channel>(`/channels/${id}`),
       api<ChannelSourceItem[]>(`/channels/${id}/sources`),
       api<Run[]>(`/channels/${id}/runs?limit=50`),
       api<SnapshotPolicy>("/settings/snapshot-policy").catch(() => null),
+      api<Account[]>("/accounts").catch(() => [] as Account[]),
     ]);
     if (token !== detailToken || channelId.value !== id) return;
+    accounts.value = accountList;
     channel.value = workspace.syncChannelDetail(detail, startFavSeq);
     if (snapshotPolicy) {
       allowPartialSnapshot.value = snapshotPolicy.allow_partial_snapshot;
@@ -518,7 +576,18 @@ async function load() {
     if (!activeRun.value) {
       clearRunLogsAndInvalidate();
     }
-    void loadBackfill({ silent: true, autoExpand: true });
+    if (mediaToolsSupported.value) {
+      void loadBackfill({ silent: true, autoExpand: true });
+      void loadWarmup();
+    } else {
+      stopBackfillPolling();
+      backfillJob.value = null;
+      backfillError.value = "";
+      backfillDrawerOpen.value = false;
+      stopWarmupPolling();
+      warmupPlan.value = null;
+      warmupError.value = "";
+    }
     void workspace.refreshChannels().catch(() => {});
   } catch (e) {
     if (token === detailToken && channelId.value === id) error.value = (e as Error).message;
@@ -877,14 +946,12 @@ watch(channelId, () => {
   activeReaderFilters.value = {};
   error.value = "";
   void load();
-  void loadWarmup();
 });
 
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
   void load();
-  void loadWarmup();
 });
 
 onUnmounted(() => {
@@ -945,6 +1012,21 @@ onUnmounted(() => {
                     :pulse="displayedChannelStatus(channel) === 'running'"
                     size="xs"
                   />
+                  <span
+                    data-testid="channel-source-badge"
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    :class="
+                      channelSource === 'mobile_office'
+                        ? 'bg-tertiary-container text-on-tertiary-container'
+                        : 'bg-surface-high text-on-surface-variant'
+                    "
+                    :aria-label="`账号来源：${channelSourceMeta.label}`"
+                    :title="`账号来源：${channelSourceMeta.label}`"
+                  >
+                    <Smartphone v-if="channelSource === 'mobile_office'" class="h-3 w-3 shrink-0" />
+                    <MessageCircle v-else class="h-3 w-3 shrink-0" />
+                    <span>{{ channelSourceMeta.label }}</span>
+                  </span>
                   <span
                     v-if="!channel.enabled"
                     class="rounded-full bg-surface-high px-2 py-0.5 text-[10.5px] font-semibold text-on-surface-variant"
@@ -1012,7 +1094,7 @@ onUnmounted(() => {
               @click="openMobileSources"
             >
               <PanelLeft class="h-3.5 w-3.5" />
-              会话列表
+              {{ sourceListLabel }}
             </button>
 
             <button
@@ -1044,6 +1126,7 @@ onUnmounted(() => {
             </button>
 
             <button
+              v-if="mediaToolsSupported"
               type="button"
               class="md-btn-sm"
               :class="backfillDrawerOpen || backfillActive ? 'md-btn-tonal' : 'md-btn-subtle'"
@@ -1175,7 +1258,7 @@ onUnmounted(() => {
 
         <!-- Expandable Per-Channel Media Backfill Control Strip -->
         <Transition name="m3-panel-reveal" @before-leave="markElementInert" @enter="clearElementInert">
-          <div v-if="showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
+          <div v-if="mediaToolsSupported && showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
             <ChannelMediaBackfillCard
               :channel-name="channel.name"
               :job="backfillJob"
@@ -1221,14 +1304,14 @@ onUnmounted(() => {
                 v-model="sourceQuery"
                 type="text"
                 class="md-search-pill py-1.5 pl-9 pr-8 text-[12.5px]"
-                placeholder="按会话名称或微信 username 搜索..."
-                aria-label="按会话名称或微信 username 搜索白名单会话"
+                :placeholder="sourceSearchPlaceholder"
+                :aria-label="sourceSearchAriaLabel"
               />
               <button
                 v-if="sourceQuery"
                 type="button"
                 class="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-on-surface/10"
-                aria-label="清空会话搜索"
+                aria-label="清空白名单搜索"
                 @click="sourceQuery = ''"
               >
                 <X class="h-3.5 w-3.5" />
@@ -1304,7 +1387,7 @@ onUnmounted(() => {
               v-if="!filteredSources.length"
               class="px-4 py-12 text-center text-[12.5px] text-on-surface-variant"
             >
-              {{ sources.length ? "没有匹配的会话" : "白名单为空，请先编辑通道添加会话" }}
+              {{ sources.length ? sourceNoMatchText : sourceEmptyText }}
             </div>
           </div>
         </aside>
@@ -1319,6 +1402,7 @@ onUnmounted(() => {
             :channel-content-regex-enabled="Boolean(channel.content_regex_enabled)"
             :channel-content-regex="channel.content_regex ?? null"
             :channel-visibility-version="channel.visibility_version ?? null"
+            :source-type="channelSource"
             @filters-change="onReaderFiltersChange"
             @open-export="openExportModal"
           />
@@ -1450,6 +1534,7 @@ onUnmounted(() => {
             :busy="backfillBusy"
             :error="backfillError"
             :timezone="timeZone"
+            :source-type="channelSource"
             @start="startBackfill"
             @pause="pauseBackfill"
             @resume="resumeBackfill"
@@ -1464,6 +1549,7 @@ onUnmounted(() => {
               :error="warmupError"
               :walk-conversation="walkConversation"
               :timezone="timeZone"
+              :source-type="channelSource"
               @start="startWarmup"
               @stop="stopWarmup"
               @refresh="loadWarmup()"
@@ -1591,17 +1677,17 @@ onUnmounted(() => {
     <ModalDialog
       :open="Boolean(channel) && !isDesktop && tab === 'chats' && mobileSourcesOpen"
       variant="sheet-left"
-      aria-label="白名单会话列表"
+      aria-label="白名单会话或群聊列表"
       @close="mobileSourcesOpen = false"
     >
       <aside class="flex h-full min-h-0 w-full flex-col bg-surface-low">
         <div class="flex items-center justify-between border-b border-outline-variant/50 px-5 py-4">
-          <span class="md-title-sm text-on-surface">白名单会话（{{ sources.length }}）</span>
+          <span class="md-title-sm text-on-surface">{{ sourceWhitelistLabel }}（{{ sources.length }}）</span>
           <button
             type="button"
             data-modal-initial-focus
             class="md-icon-btn h-8 w-8"
-            aria-label="关闭会话列表"
+            aria-label="关闭白名单列表"
             @click="mobileSourcesOpen = false"
           >
             <X class="h-4 w-4" />
@@ -1614,14 +1700,14 @@ onUnmounted(() => {
               v-model="sourceQuery"
               type="text"
               class="md-search-pill py-1.5 pl-9 pr-8 text-[13px]"
-              placeholder="按会话名称或微信 username 搜索..."
-              aria-label="按会话名称或微信 username 搜索白名单会话"
+              :placeholder="sourceSearchPlaceholder"
+              :aria-label="sourceSearchAriaLabel"
             />
             <button
               v-if="sourceQuery"
               type="button"
               class="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-on-surface-variant hover:bg-on-surface/10"
-              aria-label="清空会话搜索"
+              aria-label="清空白名单搜索"
               @click="sourceQuery = ''"
             >
               <X class="h-3.5 w-3.5" />
@@ -1696,7 +1782,7 @@ onUnmounted(() => {
             v-if="!filteredSources.length"
             class="px-4 py-12 text-center text-[12.5px] text-on-surface-variant"
           >
-            {{ sources.length ? "没有匹配的会话" : "白名单为空，请先编辑通道添加会话" }}
+            {{ sources.length ? sourceNoMatchText : sourceEmptyText }}
           </div>
         </div>
       </aside>
