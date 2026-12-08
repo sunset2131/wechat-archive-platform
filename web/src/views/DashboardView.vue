@@ -20,6 +20,7 @@ import {
 import { api, statusLabel, statusTone } from "../api";
 import type { Channel, SnapshotPolicy } from "../types";
 import { accessNeedsAttention } from "../access";
+import { channelSourceFor } from "../source";
 import {
   visibleSnapshotPolicyError,
   visibleSnapshotPolicyStatus,
@@ -32,10 +33,15 @@ import StatusPill from "../components/ui/StatusPill.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import FavoriteButton from "../components/ui/FavoriteButton.vue";
 import WavyProgressBar from "../components/ui/WavyProgressBar.vue";
+import SourceChip from "../components/ui/SourceChip.vue";
 
 const ui = useUi();
 const workspace = useWorkspace();
 const now = useNow();
+
+function sourceFor(channel: Channel) {
+  return channelSourceFor(workspace.accounts, channel);
+}
 
 const stats = ref({
   channels: 0,
@@ -86,6 +92,7 @@ async function load() {
       api<typeof stats.value>("/dashboard"),
       api<Channel[]>("/channels"),
       api<SnapshotPolicy>("/settings/snapshot-policy").catch(() => null),
+      workspace.refreshAccounts().catch(() => []),
     ]);
     workspace.applyChannelsSnapshot(list, snapshot);
     if (token !== loadToken) return;
@@ -382,6 +389,7 @@ onMounted(load);
                           <span class="truncate font-semibold text-on-surface group-hover:text-primary">
                             {{ channel.name }}
                           </span>
+                          <SourceChip v-if="sourceFor(channel)" :source="sourceFor(channel)" />
                           <span
                             v-if="isFavoriteChannel(channel)"
                             class="rounded-full bg-warning-container/85 px-2 py-0.5 text-[10.5px] font-semibold text-on-warning-container"
@@ -510,9 +518,10 @@ onMounted(load);
                 </div>
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
-                    <span class="truncate text-[14px] font-semibold text-on-surface">
+                    <span class="min-w-0 truncate text-[14px] font-semibold text-on-surface">
                       {{ channel.name }}
                     </span>
+                    <SourceChip v-if="sourceFor(channel)" :source="sourceFor(channel)" />
                     <span
                       v-if="isFavoriteChannel(channel)"
                       class="shrink-0 rounded-full bg-warning-container/85 px-1.5 py-0.5 text-[10px] font-semibold text-on-warning-container"

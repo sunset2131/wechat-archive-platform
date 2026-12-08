@@ -1,4 +1,4 @@
-import type { Account, AccountSourceType } from "./types";
+import type { Account, AccountSourceType, Channel } from "./types";
 
 /**
  * The archive source contract is intentionally forgiving: legacy backends do
@@ -12,6 +12,8 @@ export interface AccountSourceMeta {
   id: AccountSourceType;
   /** Short, user-facing source name, e.g. 微信. */
   label: string;
+  /** Compact badge label used in dense channel lists, e.g. 微信 / 中移. */
+  badgeLabel: string;
   /** Account label used inside form copy, e.g. 微信账号. */
   accountLabel: string;
   /** One-line explanation of where metadata comes from. */
@@ -28,6 +30,7 @@ const SOURCE_META: Record<AccountSourceType, AccountSourceMeta> = {
   wechat: {
     id: "wechat",
     label: "微信",
+    badgeLabel: "微信",
     accountLabel: "微信账号",
     description: "本机微信客户端账号，来源由所选账号决定",
     syncActionLabel: "同步联系人",
@@ -38,6 +41,7 @@ const SOURCE_META: Record<AccountSourceType, AccountSourceMeta> = {
   mobile_office: {
     id: "mobile_office",
     label: "移动办公",
+    badgeLabel: "中移",
     accountLabel: "移动办公账号",
     description: "本机移动办公客户端账号，来源由所选账号决定",
     syncActionLabel: "同步群聊",
@@ -184,4 +188,20 @@ export function metadataSyncDetail(
     }
   }
   return parts.join("，");
+}
+
+export function resolvedSourceBadge(value: ResolvedAccountSource): string {
+  return value === null ? "来源未解析" : accountSourceMeta(value).badgeLabel;
+}
+
+/** Sources are optional on the wire: a legacy account row still means WeChat. */
+export type AccountSourceLookup = { id: number; source_type?: unknown };
+
+export function channelSourceFor(
+  accounts: readonly AccountSourceLookup[],
+  channel: Pick<Channel, "account_id"> | null | undefined,
+): ResolvedAccountSource {
+  if (!channel) return null;
+  const account = accounts.find((item) => item.id === channel.account_id);
+  return account ? normalizeAccountSource(account.source_type) : null;
 }

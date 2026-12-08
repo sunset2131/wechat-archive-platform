@@ -24,6 +24,7 @@ import { api, statusLabel, statusTone } from "../api";
 import type { Channel, SnapshotPolicy } from "../types";
 import { accessNeedsAttention } from "../access";
 import { getActiveChannelContentRegex } from "../messageFilters";
+import { channelSourceFor } from "../source";
 import { scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
@@ -33,12 +34,17 @@ import StatusPill from "../components/ui/StatusPill.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import FavoriteButton from "../components/ui/FavoriteButton.vue";
 import MdTooltip from "../components/ui/MdTooltip.vue";
+import SourceChip from "../components/ui/SourceChip.vue";
 
 const ui = useUi();
 const workspace = useWorkspace();
 const now = useNow();
 
 const channels = computed(() => workspace.orderedChannels);
+
+function sourceFor(channel: Channel) {
+  return channelSourceFor(workspace.accounts, channel);
+}
 const favoriteCount = computed(() => workspace.favoriteChannels.length);
 const allowPartialSnapshot = ref(false);
 const loading = ref(true);
@@ -108,6 +114,7 @@ async function load() {
     const [channelList, snapshotPolicy] = await Promise.all([
       api<Channel[]>("/channels"),
       api<SnapshotPolicy>("/settings/snapshot-policy").catch(() => null),
+      workspace.refreshAccounts().catch(() => []),
     ]);
     workspace.applyChannelsSnapshot(channelList, snapshot);
     if (token !== loadToken) return;
@@ -345,6 +352,7 @@ onMounted(load);
                   >
                     {{ channel.name }}
                   </RouterLink>
+                  <SourceChip v-if="sourceFor(channel)" :source="sourceFor(channel)" />
                   <span
                     v-if="isFavoriteChannel(channel)"
                     class="rounded-full bg-warning-container/85 px-2 py-0.5 text-[10.5px] font-semibold text-on-warning-container"
