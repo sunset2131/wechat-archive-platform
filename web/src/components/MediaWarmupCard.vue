@@ -11,6 +11,7 @@ import {
 import type { MediaWarmupPlan } from "../types";
 import {
   isWarmupActive,
+  isWarmupStopping,
   walkCommand,
   warmupGroups,
   warmupMonthLabel,
@@ -67,8 +68,13 @@ const progressTone = computed(() => {
   return "primary" as const;
 });
 
-const statusTone = computed(() => warmupStatusTone(job.value?.status));
-const statusLabel = computed(() => warmupStatusLabel(job.value?.status));
+const stopping = computed(() => isWarmupStopping(job.value));
+const statusTone = computed(() =>
+  stopping.value ? ("warning" as const) : warmupStatusTone(job.value?.status),
+);
+const statusLabel = computed(() =>
+  stopping.value ? "停止中" : warmupStatusLabel(job.value?.status),
+);
 const summary = computed(() => warmupSummaryLine(job.value));
 const showProgress = computed(
   () => active.value || (job.value?.matched ?? 0) > 0,

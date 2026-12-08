@@ -81,6 +81,44 @@ def advisory_session(key: str) -> Iterator[Session]:
                 raise
 
 
+@contextmanager
+def try_advisory_session(key: str) -> Iterator[tuple[Session | None, bool]]:
+    """Like advisory_session, but never blocks: yields ``(None, False)`` if busy.
+
+    A background worker must not park forever on a lock held by an operator's
+    long-running CLI, because that also stops collection and backfills.
+    """
+    with get_engine().connect() as connection:
+        try:
+            acquired = bool(
+                connection.scalar(
+                    text("SELECT pg_try_advisory_lock(hashtextextended(:key, 0))"),
+                    {"key": key},
+                )
+            )
+            connection.commit()
+        except BaseException:
+            connection.invalidate()
+            raise
+        if not acquired:
+            yield None, False
+            return
+        try:
+            with session_scope(bind=connection) as session:
+                yield session, True
+        finally:
+            try:
+                unlocked = connection.scalar(
+                    text("SELECT pg_advisory_unlock(hashtextextended(:key, 0))"), {"key": key}
+                )
+                if not unlocked:
+                    raise RuntimeError("advisory lock was lost")
+                connection.commit()
+            except BaseException:
+                connection.invalidate()
+                raise
+
+
 def get_db() -> Iterator[Session]:
     with session_scope() as session:
         yield session

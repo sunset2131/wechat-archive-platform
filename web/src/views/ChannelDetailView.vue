@@ -261,16 +261,20 @@ function scheduleWarmupPoll(id: number, token: number) {
   }, WARMUP_POLL_MS);
 }
 
-async function loadWarmup(options: { silent?: boolean } = {}) {
+async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) {
   const id = channelId.value;
   if (!id) return;
   const token = ++warmupToken;
   if (!options.silent) warmupLoading.value = true;
   const wasActive = isWarmupActive(warmupPlan.value?.job);
+  const withGroups = options.groups !== false;
   try {
-    const plan = await api<MediaWarmupPlan>(`/channels/${id}/media-warmup`);
+    const query = withGroups ? "" : "?include_groups=false";
+    const plan = await api<MediaWarmupPlan>(`/channels/${id}/media-warmup${query}`);
     if (token !== warmupToken || channelId.value !== id) return;
-    warmupPlan.value = plan;
+    warmupPlan.value = withGroups || !warmupPlan.value
+      ? plan
+      : { ...plan, groups: warmupPlan.value.groups };
     warmupError.value = "";
     const active = isWarmupActive(plan.job);
     if (wasActive && plan.job && !active) {
@@ -331,8 +335,14 @@ async function stopWarmup() {
     });
     if (channelId.value !== target.id) return;
     if (warmupPlan.value) warmupPlan.value = { ...warmupPlan.value, job };
-    stopWarmupPolling();
-    ui.success("已停止图片补采", "已完成的图片不会回滚。");
+    if (isWarmupActive(job)) {
+      // The worker still owns the job and will flip it to cancelled shortly.
+      scheduleWarmupPoll(target.id, ++warmupToken);
+      ui.success("正在停止图片补采", "当前这一轮结束后停止，已入库的图片不会回滚。");
+    } else {
+      stopWarmupPolling();
+      ui.success("已停止图片补采", "已完成的图片不会回滚。");
+    }
   } catch (e) {
     const message = (e as Error).message;
     warmupError.value = message;

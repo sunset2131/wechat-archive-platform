@@ -140,6 +140,7 @@ export interface MediaWarmupJob {
   matched: number;
   scanned: number;
   decoded: number;
+  stop_requested?: boolean;
   error?: string | null;
   started_at?: string | null;
   finished_at?: string | null;

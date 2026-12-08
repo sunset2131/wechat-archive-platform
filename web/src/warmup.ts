@@ -7,6 +7,10 @@ export function isWarmupActive(job?: MediaWarmupJob | null): boolean {
   return !!job && ACTIVE.has(job.status);
 }
 
+export function isWarmupStopping(job?: MediaWarmupJob | null): boolean {
+  return !!job && job.status === "running" && job.stop_requested === true;
+}
+
 export function warmupStatusLabel(status?: string | null): string {
   switch (status) {
     case "pending":
@@ -88,6 +92,9 @@ export function walkCommand(conversation?: string | null): string {
 
 export function warmupSummaryLine(job?: MediaWarmupJob | null): string {
   if (!job) return "尚未运行";
+  if (isWarmupStopping(job)) {
+    return `正在停止 · 已补回 ${job.matched} 张`;
+  }
   if (job.status === "running" || job.status === "pending") {
     return `已补回 ${job.matched} 张 · 剩余 ${job.pending_remaining} 张`;
   }

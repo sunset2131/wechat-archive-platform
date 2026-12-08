@@ -849,6 +849,13 @@ def start_media_backfill(
     )
     if active or paused_channel_job:
         raise HTTPException(status_code=409, detail="another media backfill is active")
+    warmup = db.scalar(
+        select(MediaWarmupJob.id).where(
+            MediaWarmupJob.status.in_(("pending", "running"))
+        )
+    )
+    if warmup:
+        raise HTTPException(status_code=409, detail="an image warm-up is active")
     job = MediaBackfill(
         channel_id=channel_id,
         status="pending",
@@ -923,7 +930,9 @@ def resume_media_backfill(
     return _set_backfill_state(channel_id, "pending", db)
 
 
-def _warmup_plan_out(db: Session, channel_id: int) -> MediaWarmupPlanOut:
+def _warmup_plan_out(
+    db: Session, channel_id: int, *, include_groups: bool = True
+) -> MediaWarmupPlanOut:
     from ..media_warmup.plan import build_plan
 
     plan = build_plan(db, channel_id=channel_id)
@@ -934,7 +943,7 @@ def _warmup_plan_out(db: Session, channel_id: int) -> MediaWarmupPlanOut:
             "month": row["month"],
             "count": row["count"],
         }
-        for row in plan.summary()
+        for row in (plan.summary() if include_groups else [])
     ]
     job = db.scalar(
         select(MediaWarmupJob)
@@ -952,12 +961,13 @@ def _warmup_plan_out(db: Session, channel_id: int) -> MediaWarmupPlanOut:
 @router.get("/channels/{channel_id}/media-warmup", response_model=MediaWarmupPlanOut)
 def get_media_warmup(
     channel_id: int,
+    include_groups: bool = True,
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
-    return _warmup_plan_out(db, channel_id)
+    return _warmup_plan_out(db, channel_id, include_groups=include_groups)
 
 
 @router.post("/channels/{channel_id}/media-warmup/start", response_model=MediaWarmupJobOut)
@@ -976,6 +986,11 @@ def start_media_warmup(
     )
     if active:
         raise HTTPException(status_code=409, detail="another image warm-up is active")
+    backfill = db.scalar(
+        select(MediaBackfill.id).where(MediaBackfill.status.in_(("pending", "running")))
+    )
+    if backfill:
+        raise HTTPException(status_code=409, detail="a media backfill is active")
     plan = _warmup_plan_out(db, channel_id)
     job = MediaWarmupJob(
         channel_id=channel_id,
@@ -1012,9 +1027,16 @@ def stop_media_warmup(
     )
     if job is None:
         raise HTTPException(status_code=404, detail="active image warm-up not found")
-    if job.status == "pending":
+    expired = job.lease_expires_at is not None and job.lease_expires_at < datetime.now(
+        timezone.utc
+    )
+    if job.status == "pending" or expired:
+        # No worker owns the job any more: cancel it instead of leaving a stale
+        # active row that would block every future warm-up with 409.
         job.status = "cancelled"
         job.finished_at = datetime.now(timezone.utc)
+        job.worker_id = None
+        job.lease_expires_at = None
     else:
         job.stop_requested = True
     db.commit()

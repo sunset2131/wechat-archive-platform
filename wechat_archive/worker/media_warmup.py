@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from ..archive.media import _account_config_path
 from ..db.models import Account, Channel, ChannelSource, Conversation, MediaWarmupJob
-from ..db.session import advisory_session, session_scope
+from ..db.session import session_scope, try_advisory_session
 from ..logging import get_logger
 from ..media_warmup.harvest import ensure_xor_key
 from ..media_warmup.plan import WarmupTarget, build_plan
@@ -71,12 +71,24 @@ def _group_by_account(targets: list[WarmupTarget]) -> dict[str, list[WarmupTarge
     return grouped
 
 
-def _should_stop(job_id: int, stopping) -> bool:
+def _should_stop(job_id: int, worker_id: str, stopping) -> bool:
     if stopping is not None and stopping.is_set():
         return True
     with session_scope() as db:
         job = db.get(MediaWarmupJob, job_id)
-        return job is None or job.status != "running" or job.stop_requested
+        return (
+            job is None
+            or job.status != "running"
+            or job.stop_requested
+            or job.worker_id != worker_id
+        )
+
+
+def _renew(job_id: int, worker_id: str) -> None:
+    with session_scope() as db:
+        job = db.get(MediaWarmupJob, job_id)
+        if job is not None and job.worker_id == worker_id and job.status == "running":
+            job.lease_expires_at = datetime.now(timezone.utc) + LEASE
 
 
 def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
@@ -110,7 +122,7 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
         first_pass = True
 
         while True:
-            if _should_stop(job_id, stopping):
+            if _should_stop(job_id, worker_id, stopping):
                 _finish(job_id, worker_id, "cancelled")
                 return
             with session_scope() as db:
@@ -133,30 +145,63 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
             scanned = decoded = matched = 0
             since = None if first_pass else started_at.timestamp() - 5
             for wxid, targets in _group_by_account(plan.targets).items():
-                if _should_stop(job_id, stopping):
+                if _should_stop(job_id, worker_id, stopping):
                     _finish(job_id, worker_id, "cancelled")
                     return
-                with advisory_session(f"wechat-image-warmup:{wxid}") as db:
-                    account = db.scalar(select(Account).where(Account.wxid == wxid))
-                    if account is None:
+                attempts = 1 if mode == "watch" else 6
+                processed = False
+                for attempt in range(attempts):
+                    if _should_stop(job_id, worker_id, stopping):
+                        _finish(job_id, worker_id, "cancelled")
+                        return
+                    with try_advisory_session(f"wechat-image-warmup:{wxid}") as (
+                        session,
+                        acquired,
+                    ):
+                        if acquired and session is not None:
+                            processed = True
+                            account = session.scalar(
+                                select(Account).where(Account.wxid == wxid)
+                            )
+                            if account is None:
+                                break
+                            xor_key = ensure_xor_key(
+                                session, account, _account_config_path(account)
+                            )
+                            by_conversation: dict[str, list[WarmupTarget]] = {}
+                            for target in targets:
+                                by_conversation.setdefault(
+                                    target.conversation_username, []
+                                ).append(target)
+                            for username, conversation_targets in by_conversation.items():
+                                _renew(job_id, worker_id)
+                                result = sweep_missing(
+                                    session,
+                                    account,
+                                    conversation_targets,
+                                    apply=True,
+                                    xor_key=xor_key,
+                                    since=since,
+                                    talker_hash=talker_hashes.get(username),
+                                )
+                                scanned += result.scanned_files
+                                decoded += result.decoded_files
+                                matched += len(result.matched)
+                                _renew(job_id, worker_id)
+                            break
+                    if attempt + 1 < attempts:
+                        time.sleep(5)
+                if not processed:
+                    if mode == "watch":
+                        logger.info("图片补采跳过账号 %s：另一个补采进程正在运行", wxid)
                         continue
-                    xor_key = ensure_xor_key(db, account, _account_config_path(account))
-                    by_conversation: dict[str, list[WarmupTarget]] = {}
-                    for target in targets:
-                        by_conversation.setdefault(target.conversation_username, []).append(target)
-                    for username, conversation_targets in by_conversation.items():
-                        result = sweep_missing(
-                            db,
-                            account,
-                            conversation_targets,
-                            apply=True,
-                            xor_key=xor_key,
-                            since=since,
-                            talker_hash=talker_hashes.get(username),
-                        )
-                        scanned += result.scanned_files
-                        decoded += result.decoded_files
-                        matched += len(result.matched)
+                    _finish(
+                        job_id,
+                        worker_id,
+                        "failed",
+                        "另一个图片补采进程正在运行，请稍后重试",
+                    )
+                    return
             first_pass = False
             with session_scope() as db:
                 job = db.get(MediaWarmupJob, job_id)

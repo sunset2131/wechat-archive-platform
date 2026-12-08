@@ -240,6 +240,7 @@ class MediaWarmupJobOut(BaseModel):
     matched: int
     scanned: int
     decoded: int
+    stop_requested: bool
     error: str | None
     started_at: datetime | None
     finished_at: datetime | None
