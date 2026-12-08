@@ -165,6 +165,7 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                 job.scanned += scanned
                 job.decoded += decoded
                 job.matched += matched
+                job.pending_remaining = max(0, job.pending_remaining - matched)
                 job.lease_expires_at = datetime.now(timezone.utc) + LEASE
 
             if matched:

@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from wechat_archive.config import get_settings
-from wechat_archive.db.models import Account, Channel, ChannelSource, Conversation, MediaWarmupJob, Message
+from wechat_archive.db.models import (
+    Account,
+    Channel,
+    ChannelSource,
+    Conversation,
+    MediaWarmupJob,
+    Message,
+)
+from wechat_archive.db.session import session_scope
 
 
 def _login(client):
@@ -129,3 +137,30 @@ def test_media_warmup_requires_channel(db, client):
         headers={"X-CSRF-Token": csrf, "Origin": "http://testserver"},
     )
     assert start_missing.status_code == 404
+
+
+def test_execute_warmup_completes_when_nothing_pending(db, client):
+    from wechat_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="sweep",
+        minutes=1,
+        status="pending",
+        pending_total=0,
+        pending_remaining=0,
+    )
+    db.add(job)
+    db.commit()
+    with session_scope() as session:
+        claimed = claim_media_warmup(session, "test-worker")
+    assert claimed == job.id
+    # The seeded message has no local file, so one sweep finishes with zero hits.
+    execute_media_warmup(job.id, "test-worker")
+    with session_scope() as session:
+        finished = session.get(MediaWarmupJob, job.id)
+        assert finished.status == "completed"
+        assert finished.matched == 0
+        assert finished.finished_at is not None
+        assert finished.pending_remaining >= 0
