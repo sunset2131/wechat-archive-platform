@@ -14,12 +14,12 @@
 
 - 已交付双 CLI 入口、Windows 构建、来源账号与群同步、PostgreSQL 迁移、Worker 分发及 Material Design 3 Expressive 工作台。
 - 独立问答审查覆盖批次回滚、租约检查、表重建与断点恢复。Worker 在本轮首次分页时固定行号上界，每页在同一个 SQLite 只读事务中读取表指纹、续读锚点和消息。
-- Windows 产物通过合成 SQLCipher 库验证，PostgreSQL 测试覆盖 Worker 调度入口及账号重复发现。正式库端到端验收需要部署方提供授权凭据。前端已验证自动化测试、类型检查和构建，浏览器目视验收待补。
+- Windows 产物通过合成 SQLCipher 库验证，PostgreSQL 测试覆盖 Worker 调度入口及账号重复发现。正式库已在本机完成端到端归档验收（`init` → 创建通道 → 首次抓取 → 阅读）。前端已验证自动化测试、类型检查和构建，浏览器目视验收待补。
 
 ## 全局约束
 
 - 原生数据根目录通过 `MOBILE_OFFICE_DATA_DIR` 配置，默认不推断账号目录，不按最近修改时间切换账号。
-- SQLCipher 以 SQLite `READONLY` 方式打开库。部署方通过 `MOBILE_OFFICE_KEYS_FILE` 提供本机私有 UTF-8 JSON 凭据，按不透明账号 ID 查找。
+- SQLCipher 以 SQLite `READONLY` 方式打开库。凭据默认由账号目录名推导并读取时开库验证，仅存内存、不落盘；`MOBILE_OFFICE_KEYS_FILE` 是可选覆盖文件，按不透明账号 ID 查找。
 - 平台账号身份存储为来源类型和稳定不透明标识，账号目录中的手机号不得写入日志、API 标识或游标。
 - 移动办公 `timeStamp` 使用毫秒 Unix 时间，归档时按 UTC 转换，精确到毫秒。
 - 群消息表可在首次建群后才出现。白名单群没有 `messageGroup_<id>` 表时视为暂无本地消息。

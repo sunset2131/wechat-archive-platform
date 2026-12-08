@@ -28,7 +28,7 @@
 在目标主机、运行中的移动办公 2.3.2000 客户端上做只读验证，未写入任何源库文件：
 
 - **数据根目录**：实际为 `D:\System\Documents\yidongbangong`，每个账号一个子目录（目录名为账号手机号），库位于 `<账号>\sqlite\DataBases_msg.db` 与 `DataBases_group.db`。源码默认的 `D:\yidongbangong` 在本机不存在，因此数据根目录必须可配置。
-- **开库凭据**：部署方通过本机私有凭据文件显式提供账号的 SQLCipher 凭据。文件以不透明账号 ID 为键，CLI 与 Worker 使用相同配置。
+- **开库凭据**：凭据由账号目录名推导，读取时开库验证，仅存内存、不落盘。`MOBILE_OFFICE_KEYS_FILE` 作为可选覆盖，以不透明账号 ID 为键，CLI 与 Worker 使用相同配置。
 - **只读连接**：客户端运行且存在 4 MB 级 WAL 时，`sqlite3_open_v2(READONLY)` 加 `sqlite3_key` 可正常读取，无需停机或复制库。
 - **库结构**：`groups` 表 31 行、含 `name`/`uri` 等字段；消息按群分表 `messageGroup_<群ID>`，本次共 9 个消息表、756 条消息；另有 `recent` 表带 `conversationId`、`lastMsgid`、`lastRecvMsgTime`，可作为会话活跃度的廉价判断。
 - **消息字段**：`id`（本地行号）、`msgId`、`uuid`、`timeStamp`（毫秒）、`contentType`、`contentBuffer`、`sendStatus`、`fromNickname`、`sender`、`isOwn`、`annex` 等。本次数据 0 条缺失 `msgId`，`msgId` 无重复，`id` 升序与 `timeStamp` 升序完全一致。
