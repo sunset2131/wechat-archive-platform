@@ -143,6 +143,7 @@ export interface MediaWarmupJob {
   stop_requested?: boolean;
   error?: string | null;
   started_at?: string | null;
+  next_pass_at?: string | null;
   finished_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;

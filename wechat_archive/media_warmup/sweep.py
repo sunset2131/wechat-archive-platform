@@ -12,7 +12,7 @@ import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -41,6 +41,11 @@ from .plan import WarmupTarget
 logger = get_logger(__name__)
 
 _DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024
+_HEARTBEAT_EVERY = 500
+
+
+class OwnershipLost(RuntimeError):
+    """Raised when the caller is told it no longer owns the running task."""
 _IMAGE_SUFFIXES = (".dat", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
 
 
@@ -167,6 +172,7 @@ def sweep_missing(
     since: float | None = None,
     talker_hash: str | None = None,
     xor_key: int | None = None,
+    heartbeat: Callable[[], bool] | None = None,
 ) -> SweepResult:
     """Decode local files and archive every one whose MD5 matches a target."""
     result = SweepResult()
@@ -202,6 +208,12 @@ def sweep_missing(
         xor_key = configured_xor
     for path in iter_media_files(root, max_files=max_files, since=since, talker_hash=talker_hash):
         result.scanned_files += 1
+        if (
+            heartbeat is not None
+            and result.scanned_files % _HEARTBEAT_EVERY == 0
+            and not heartbeat()
+        ):
+            raise OwnershipLost("task ownership lost")
         try:
             size = path.stat().st_size
         except OSError:

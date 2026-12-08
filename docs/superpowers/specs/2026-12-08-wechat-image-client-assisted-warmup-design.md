@@ -149,6 +149,20 @@ http://vweixinf.tc.qq.com/110/2040x/stodownload?m=<content-md5>&filekey=<DER>&hy
 M3 wavy 进度条、filter chip、connected button group。走查仍只提供命令行（复制即可），
 不在服务端驱动微信界面。
 
+### 面板任务的可靠性约束（按两轮评审修正）
+
+- 租约 300 秒；扫描过程中每 500 个文件回调心跳续租，续租/完成均为
+  `UPDATE … WHERE status='running' AND worker_id=…` 的条件更新，失去所有权立即停止。
+- 账号锁改为 `pg_try_advisory_lock`：拿不到锁时 watch 跳过本轮、sweep 重试 6 次后失败，
+  不再让 Worker 无限等待 CLI 的 `walk`。
+- watch 每轮扫描后把任务改回 `pending` + `next_pass_at`，交还 Worker 主循环，
+  采集与回填不会被 watch 独占。
+- 回填与补采的启动入口在检查活动任务前共用
+  `pg_advisory_xact_lock('wechat-media-maintenance')`，并发点击会串行检查，后到请求返回 409。
+- 面板轮询使用 `include_groups=false` 时，待补采总数由 SQL `COUNT` 估算，不解析逐行 `content_json`；默认分组结果仍沿用 `build_plan`。
+- 租约续期、扫描统计更新和 watch 交还均校验 `worker_id + running`；任一条件更新影响 0 行即停止旧执行者，不能覆盖新 owner 状态。
+- 走查命令只拼接符合 `[A-Za-z0-9_@.-]` 的 username，避免把库内字符串直接注入 PowerShell。
+
 ## 验收标准
 
 1. `plan` 与数据库一致，按会话/月份分组。

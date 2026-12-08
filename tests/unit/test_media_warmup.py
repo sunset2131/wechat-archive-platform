@@ -386,3 +386,31 @@ def test_sweep_ingests_every_message_sharing_the_md5(tmp_path: Path, monkeypatch
 
     assert result.matched == [digest]
     assert sorted(saved) == [1, 2]
+
+
+def test_sweep_heartbeat_can_abort_ownership(tmp_path: Path, monkeypatch):
+    import pytest
+
+    from wechat_archive.media_warmup.sweep import OwnershipLost
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/db")
+    monkeypatch.setenv("ARCHIVE_SECRET_KEY", "a-secure-test-secret-key-value-123")
+    monkeypatch.setenv("ARCHIVE_ADMIN_PASSWORD", "another-secure-password")
+    monkeypatch.setenv("ARCHIVE_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("WECHAT_CLI_HOME", str(tmp_path / "home"))
+    image_dir = tmp_path / "msg" / "attach" / "talker" / "2026-07" / "Img"
+    image_dir.mkdir(parents=True)
+    for index in range(3):
+        (image_dir / f"{index}.dat").write_bytes(b"\xff\xd8\xffheartbeat")
+    account = Account(wxid="wxid_test", db_dir=str(tmp_path / "db_storage"))
+    message = Message(id=1, account_id=1, conversation_id=1, base_type=3)
+    monkeypatch.setattr("wechat_archive.media_warmup.sweep._HEARTBEAT_EVERY", 1)
+
+    with pytest.raises(OwnershipLost):
+        sweep_missing(
+            _FakeDb([message]),
+            account,
+            [_target("a" * 32)],
+            apply=False,
+            heartbeat=lambda: False,
+        )

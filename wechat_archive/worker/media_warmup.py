@@ -12,7 +12,7 @@ import hashlib
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select, update
 
 from ..archive.media import _account_config_path
 from ..db.models import Account, Channel, ChannelSource, Conversation, MediaWarmupJob
@@ -20,10 +20,10 @@ from ..db.session import session_scope, try_advisory_session
 from ..logging import get_logger
 from ..media_warmup.harvest import ensure_xor_key
 from ..media_warmup.plan import WarmupTarget, build_plan
-from ..media_warmup.sweep import sweep_missing
+from ..media_warmup.sweep import OwnershipLost, sweep_missing
 
 logger = get_logger(__name__)
-LEASE = timedelta(seconds=90)
+LEASE = timedelta(seconds=300)
 WATCH_INTERVAL = 5.0
 
 
@@ -32,7 +32,13 @@ def claim_media_warmup(db, worker_id: str, now: datetime | None = None) -> int |
     job = db.scalar(
         select(MediaWarmupJob)
         .where(
-            (MediaWarmupJob.status == "pending")
+            (
+                (MediaWarmupJob.status == "pending")
+                & (
+                    MediaWarmupJob.next_pass_at.is_(None)
+                    | (MediaWarmupJob.next_pass_at <= now)
+                )
+            )
             | (
                 (MediaWarmupJob.status == "running")
                 & (MediaWarmupJob.lease_expires_at < now)
@@ -47,6 +53,7 @@ def claim_media_warmup(db, worker_id: str, now: datetime | None = None) -> int |
     job.status = "running"
     job.started_at = job.started_at or now
     job.worker_id = worker_id
+    job.next_pass_at = None
     job.lease_expires_at = now + LEASE
     db.flush()
     return job.id
@@ -54,14 +61,22 @@ def claim_media_warmup(db, worker_id: str, now: datetime | None = None) -> int |
 
 def _finish(job_id: int, worker_id: str, status: str, error: str | None = None) -> None:
     with session_scope() as db:
-        job = db.get(MediaWarmupJob, job_id)
-        if job is None or job.worker_id != worker_id:
-            return
-        job.status = status
-        job.error = error
-        job.worker_id = None
-        job.lease_expires_at = None
-        job.finished_at = datetime.now(timezone.utc)
+        db.execute(
+            update(MediaWarmupJob)
+            .where(
+                MediaWarmupJob.id == job_id,
+                MediaWarmupJob.worker_id == worker_id,
+                MediaWarmupJob.status == "running",
+            )
+            .values(
+                status=status,
+                error=error,
+                worker_id=None,
+                lease_expires_at=None,
+                next_pass_at=None,
+                finished_at=datetime.now(timezone.utc),
+            )
+        )
 
 
 def _group_by_account(targets: list[WarmupTarget]) -> dict[str, list[WarmupTarget]]:
@@ -84,11 +99,20 @@ def _should_stop(job_id: int, worker_id: str, stopping) -> bool:
         )
 
 
-def _renew(job_id: int, worker_id: str) -> None:
+def _renew(job_id: int, worker_id: str) -> bool:
+    """Extend the lease only while this worker still owns the running job."""
     with session_scope() as db:
-        job = db.get(MediaWarmupJob, job_id)
-        if job is not None and job.worker_id == worker_id and job.status == "running":
-            job.lease_expires_at = datetime.now(timezone.utc) + LEASE
+        changed = db.execute(
+            update(MediaWarmupJob)
+            .where(
+                MediaWarmupJob.id == job_id,
+                MediaWarmupJob.worker_id == worker_id,
+                MediaWarmupJob.status == "running",
+                MediaWarmupJob.stop_requested.is_(False),
+            )
+            .values(lease_expires_at=datetime.now(timezone.utc) + LEASE)
+        )
+        return bool(changed.rowcount)
 
 
 def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
@@ -134,10 +158,25 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                 job = db.get(MediaWarmupJob, job_id)
                 if job is None:
                     return
-                if job.pending_total == 0:
-                    job.pending_total = len(plan.targets)
-                job.pending_remaining = len(plan.targets)
-                job.lease_expires_at = datetime.now(timezone.utc) + LEASE
+                updated = db.execute(
+                    update(MediaWarmupJob)
+                    .where(
+                        MediaWarmupJob.id == job_id,
+                        MediaWarmupJob.worker_id == worker_id,
+                        MediaWarmupJob.status == "running",
+                        MediaWarmupJob.stop_requested.is_(False),
+                    )
+                    .values(
+                        pending_total=case(
+                            (MediaWarmupJob.pending_total == 0, len(plan.targets)),
+                            else_=MediaWarmupJob.pending_total,
+                        ),
+                        pending_remaining=len(plan.targets),
+                        lease_expires_at=datetime.now(timezone.utc) + LEASE,
+                    )
+                )
+                if not updated.rowcount:
+                    raise OwnershipLost("task ownership lost or stop requested")
             if not plan.targets:
                 _finish(job_id, worker_id, "completed")
                 return
@@ -174,7 +213,8 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                                     target.conversation_username, []
                                 ).append(target)
                             for username, conversation_targets in by_conversation.items():
-                                _renew(job_id, worker_id)
+                                if not _renew(job_id, worker_id):
+                                    raise OwnershipLost("task ownership lost")
                                 result = sweep_missing(
                                     session,
                                     account,
@@ -183,11 +223,13 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                                     xor_key=xor_key,
                                     since=since,
                                     talker_hash=talker_hashes.get(username),
+                                    heartbeat=lambda: _renew(job_id, worker_id),
                                 )
                                 scanned += result.scanned_files
                                 decoded += result.decoded_files
                                 matched += len(result.matched)
-                                _renew(job_id, worker_id)
+                                if not _renew(job_id, worker_id):
+                                    raise OwnershipLost("task ownership lost")
                             break
                     if attempt + 1 < attempts:
                         time.sleep(5)
@@ -204,14 +246,25 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
                     return
             first_pass = False
             with session_scope() as db:
-                job = db.get(MediaWarmupJob, job_id)
-                if job is None:
-                    return
-                job.scanned += scanned
-                job.decoded += decoded
-                job.matched += matched
-                job.pending_remaining = max(0, job.pending_remaining - matched)
-                job.lease_expires_at = datetime.now(timezone.utc) + LEASE
+                updated = db.execute(
+                    update(MediaWarmupJob)
+                    .where(
+                        MediaWarmupJob.id == job_id,
+                        MediaWarmupJob.worker_id == worker_id,
+                        MediaWarmupJob.status == "running",
+                    )
+                    .values(
+                        scanned=MediaWarmupJob.scanned + scanned,
+                        decoded=MediaWarmupJob.decoded + decoded,
+                        matched=MediaWarmupJob.matched + matched,
+                        pending_remaining=func.greatest(
+                            0, MediaWarmupJob.pending_remaining - matched
+                        ),
+                        lease_expires_at=datetime.now(timezone.utc) + LEASE,
+                    )
+                )
+                if not updated.rowcount:
+                    raise OwnershipLost("task ownership lost")
 
             if matched:
                 logger.info("图片补采入库 %s 张（任务 %s）", matched, job_id)
@@ -221,7 +274,30 @@ def execute_media_warmup(job_id: int, worker_id: str, stopping=None) -> None:
             if datetime.now(timezone.utc) >= deadline:
                 _finish(job_id, worker_id, "completed")
                 return
-            time.sleep(WATCH_INTERVAL)
+            # Hand the worker back to the main loop and re-arm this watch pass.
+            # Otherwise a 240-minute watch would block collection and backfills.
+            with session_scope() as db:
+                updated = db.execute(
+                    update(MediaWarmupJob)
+                    .where(
+                        MediaWarmupJob.id == job_id,
+                        MediaWarmupJob.worker_id == worker_id,
+                        MediaWarmupJob.status == "running",
+                    )
+                    .values(
+                        status="pending",
+                        next_pass_at=datetime.now(timezone.utc)
+                        + timedelta(seconds=WATCH_INTERVAL),
+                        worker_id=None,
+                        lease_expires_at=None,
+                    )
+                )
+                if not updated.rowcount:
+                    raise OwnershipLost("task ownership lost")
+            return
+    except OwnershipLost:
+        _finish(job_id, worker_id, "cancelled")
+        logger.info("图片补采任务 %s 的所有权变化或已请求停止，本轮结束", job_id)
     except Exception as exc:
         logger.exception("图片补采任务 %s 执行失败", job_id)
         _finish(job_id, worker_id, "failed", f"图片补采执行失败：{type(exc).__name__}")

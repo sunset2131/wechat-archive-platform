@@ -89,6 +89,68 @@ def _seed_pending_image(db):
     return channel
 
 
+def test_media_warmup_include_groups_false_skips_plan_parsing(db, client, monkeypatch):
+    import wechat_archive.media_warmup.plan as warmup_plan
+
+    channel = _seed_pending_image(db)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("build_plan should be skipped")
+
+    _login(client)
+    monkeypatch.setattr(warmup_plan, "build_plan", fail_if_called)
+    response = client.get(
+        f"/api/v1/channels/{channel.id}/media-warmup?include_groups=false"
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["pending_total"] == 1
+    assert response.json()["groups"] == []
+
+
+def test_media_maintenance_concurrent_starts_are_serialized(db, client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    channel = _seed_pending_image(db)
+    csrf = _login(client)
+    headers = {"X-CSRF-Token": csrf, "Origin": "http://testserver"}
+
+    def start_warmup():
+        return client.post(
+            f"/api/v1/channels/{channel.id}/media-warmup/start",
+            json={"mode": "sweep"},
+            headers=headers,
+        )
+
+    def start_backfill():
+        return client.post(
+            f"/api/v1/channels/{channel.id}/media-backfill/start",
+            json={"retry_failed": False},
+            headers=headers,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(start_warmup), pool.submit(start_backfill)]
+        responses = [future.result() for future in futures]
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    with session_scope() as session:
+        for model in (MediaWarmupJob,):
+            active = session.scalars(
+                select(model).where(model.status.in_(("pending", "running")))
+            ).all()
+            for job in active:
+                job.status = "cancelled"
+        from wechat_archive.db.models import MediaBackfill
+
+        active_backfills = session.scalars(
+            select(MediaBackfill).where(
+                MediaBackfill.status.in_(("pending", "running"))
+            )
+        ).all()
+        for job in active_backfills:
+            job.status = "cancelled"
+
+
 def test_media_warmup_plan_and_job_lifecycle(db, client):
     channel = _seed_pending_image(db)
     csrf = _login(client)
@@ -202,6 +264,33 @@ def test_media_warmup_and_backfill_are_mutually_exclusive(db, client):
     client.post(f"/api/v1/channels/{channel.id}/media-warmup/stop", headers=headers)
 
 
+def test_stop_cancels_a_watch_waiting_for_next_pass(db, client):
+    from datetime import timedelta
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="watch",
+        minutes=10,
+        status="pending",
+        next_pass_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
+    db.add(job)
+    db.commit()
+    csrf = _login(client)
+    response = client.post(
+        f"/api/v1/channels/{channel.id}/media-warmup/stop",
+        headers={"X-CSRF-Token": csrf, "Origin": "http://testserver"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    with session_scope() as session:
+        current = session.get(MediaWarmupJob, job.id)
+        assert current.next_pass_at is None
+        assert current.worker_id is None
+        assert current.lease_expires_at is None
+
+
 def test_stop_cancels_a_job_whose_lease_expired(db, client):
     from datetime import timedelta
 
@@ -259,8 +348,112 @@ def test_expired_lease_is_reclaimed_and_old_worker_stops(db):
         assert claim_media_warmup(session, "new-worker") == job.id
     assert _should_stop(job.id, "old-worker", None) is True
     assert _should_stop(job.id, "new-worker", None) is False
-    _renew(job.id, "old-worker")
+    assert _renew(job.id, "old-worker") is False
     with session_scope() as session:
         current = session.get(MediaWarmupJob, job.id)
         assert current.worker_id == "new-worker"
+        current.status = "cancelled"
+
+
+def test_renew_extends_an_expired_scan_lease_while_owner_matches(db):
+    from datetime import timedelta
+
+    from wechat_archive.worker.media_warmup import LEASE, _renew
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="sweep",
+        minutes=1,
+        status="running",
+        worker_id="scan-worker",
+        lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
+    db.add(job)
+    db.commit()
+
+    assert _renew(job.id, "scan-worker") is True
+    with session_scope() as session:
+        renewed = session.get(MediaWarmupJob, job.id)
+        assert renewed.lease_expires_at > datetime.now(timezone.utc) + LEASE - timedelta(seconds=5)
+        renewed.status = "cancelled"
+
+
+def test_stop_requests_stop_for_a_live_job(db, client):
+    from datetime import timedelta
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="watch",
+        minutes=5,
+        status="running",
+        worker_id="live-worker",
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(seconds=60),
+    )
+    db.add(job)
+    db.commit()
+    csrf = _login(client)
+    response = client.post(
+        f"/api/v1/channels/{channel.id}/media-warmup/stop",
+        headers={"X-CSRF-Token": csrf, "Origin": "http://testserver"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "running"
+    assert body["stop_requested"] is True
+    with session_scope() as session:
+        current = session.get(MediaWarmupJob, job.id)
+        current.status = "cancelled"
+
+
+def test_claim_waits_for_next_pass_at(db):
+    from datetime import timedelta
+
+    from wechat_archive.worker.media_warmup import claim_media_warmup
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="watch",
+        minutes=5,
+        status="pending",
+        next_pass_at=datetime.now(timezone.utc) + timedelta(seconds=60),
+    )
+    db.add(job)
+    db.commit()
+    with session_scope() as session:
+        assert claim_media_warmup(session, "worker-a") is None
+    with session_scope() as session:
+        current = session.get(MediaWarmupJob, job.id)
+        current.next_pass_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with session_scope() as session:
+        assert claim_media_warmup(session, "worker-a") == job.id
+        current = session.get(MediaWarmupJob, job.id)
+        current.status = "cancelled"
+
+
+def test_watch_pass_rearms_and_releases_the_worker(db):
+    from wechat_archive.worker.media_warmup import claim_media_warmup, execute_media_warmup
+
+    channel = _seed_pending_image(db)
+    job = MediaWarmupJob(
+        channel_id=channel.id,
+        mode="watch",
+        minutes=30,
+        status="pending",
+        pending_total=1,
+        pending_remaining=1,
+    )
+    db.add(job)
+    db.commit()
+    with session_scope() as session:
+        assert claim_media_warmup(session, "worker-watch") == job.id
+    execute_media_warmup(job.id, "worker-watch")
+    with session_scope() as session:
+        current = session.get(MediaWarmupJob, job.id)
+        assert current.status == "pending"
+        assert current.worker_id is None
+        assert current.lease_expires_at is None
+        assert current.next_pass_at is not None
         current.status = "cancelled"

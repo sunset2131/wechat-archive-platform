@@ -7,6 +7,16 @@ export function isWarmupActive(job?: MediaWarmupJob | null): boolean {
   return !!job && ACTIVE.has(job.status);
 }
 
+export function isWarmupWatching(job?: MediaWarmupJob | null): boolean {
+  return (
+    !!job &&
+    job.mode === "watch" &&
+    job.status === "pending" &&
+    !!job.started_at &&
+    !job.stop_requested
+  );
+}
+
 export function isWarmupStopping(job?: MediaWarmupJob | null): boolean {
   return !!job && job.status === "running" && job.stop_requested === true;
 }
@@ -85,13 +95,23 @@ export function warmupMonthLabel(month: string): string {
   return `${year} 年 ${Number(value)} 月`;
 }
 
+const SAFE_CONVERSATION = /^[A-Za-z0-9_@.\-]+$/;
+
 export function walkCommand(conversation?: string | null): string {
   const base = ".\\.venv311\\Scripts\\python.exe -m wechat_archive.media_warmup walk --apply";
-  return conversation ? `${base} --conversation ${conversation}` : base;
+  // The username comes from the local database; refuse to interpolate anything
+  // that could break out of a shell argument.
+  if (conversation && SAFE_CONVERSATION.test(conversation)) {
+    return `${base} --conversation ${conversation}`;
+  }
+  return base;
 }
 
 export function warmupSummaryLine(job?: MediaWarmupJob | null): string {
   if (!job) return "尚未运行";
+  if (isWarmupWatching(job)) {
+    return `记录中 · 已补回 ${job.matched} 张`;
+  }
   if (isWarmupStopping(job)) {
     return `正在停止 · 已补回 ${job.matched} 张`;
   }

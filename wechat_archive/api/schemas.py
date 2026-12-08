@@ -243,6 +243,7 @@ class MediaWarmupJobOut(BaseModel):
     stop_requested: bool
     error: str | None
     started_at: datetime | None
+    next_pass_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime

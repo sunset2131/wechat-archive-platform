@@ -12,6 +12,7 @@ import type { MediaWarmupPlan } from "../types";
 import {
   isWarmupActive,
   isWarmupStopping,
+  isWarmupWatching,
   walkCommand,
   warmupGroups,
   warmupMonthLabel,
@@ -69,12 +70,17 @@ const progressTone = computed(() => {
 });
 
 const stopping = computed(() => isWarmupStopping(job.value));
-const statusTone = computed(() =>
-  stopping.value ? ("warning" as const) : warmupStatusTone(job.value?.status),
-);
-const statusLabel = computed(() =>
-  stopping.value ? "停止中" : warmupStatusLabel(job.value?.status),
-);
+const watching = computed(() => isWarmupWatching(job.value));
+const statusTone = computed(() => {
+  if (stopping.value) return "warning" as const;
+  if (watching.value) return "info" as const;
+  return warmupStatusTone(job.value?.status);
+});
+const statusLabel = computed(() => {
+  if (stopping.value) return "停止中";
+  if (watching.value) return "记录中";
+  return warmupStatusLabel(job.value?.status);
+});
 const summary = computed(() => warmupSummaryLine(job.value));
 const showProgress = computed(
   () => active.value || (job.value?.matched ?? 0) > 0,
@@ -89,8 +95,8 @@ const updatedLabel = computed(() => {
 <template>
   <section class="md-card-filled overflow-hidden" aria-label="客户端图片补采">
     <div class="p-4 sm:p-5">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="flex min-w-0 items-center gap-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex min-w-0 flex-1 items-center gap-3">
           <div
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-primary-container text-on-primary-container"
           >
@@ -147,13 +153,13 @@ const updatedLabel = computed(() => {
           :tone="progressTone"
           :aria-label="statusLabel"
         />
-        <p class="md-body-sm mt-1.5 text-on-surface-variant">{{ summary }}</p>
+        <p class="md-body-sm mt-1.5 text-on-surface-variant" aria-live="polite">{{ summary }}</p>
       </div>
       <p
         v-else-if="job"
         class="md-body-sm mt-3 flex flex-wrap items-center gap-x-2 text-on-surface-variant"
       >
-        <span>{{ summary }}</span>
+        <span aria-live="polite">{{ summary }}</span>
         <span v-if="updatedLabel" class="md-label-sm opacity-75">· {{ updatedLabel }}</span>
       </p>
 
@@ -178,7 +184,7 @@ const updatedLabel = computed(() => {
       <div class="mt-4 flex flex-wrap items-center gap-2">
         <button
           type="button"
-          class="md-btn-filled md-btn-sm"
+          class="md-btn-filled"
           :disabled="busy || active || !pending"
           @click="emit('start', 'sweep', minutes)"
         >
@@ -187,7 +193,7 @@ const updatedLabel = computed(() => {
         </button>
         <button
           type="button"
-          class="md-btn-tonal md-btn-sm"
+          class="md-btn-tonal"
           :disabled="busy || active || !pending"
           @click="emit('start', 'watch', minutes)"
         >
@@ -210,7 +216,7 @@ const updatedLabel = computed(() => {
         <button
           v-if="active"
           type="button"
-          class="md-btn-outlined md-btn-sm"
+          class="md-btn-outlined"
           :disabled="busy"
           @click="emit('stop')"
         >

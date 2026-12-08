@@ -292,6 +292,13 @@ async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) 
     if (token !== warmupToken || channelId.value !== id) return;
     if (!options.silent) warmupError.value = (e as Error).message;
     stopWarmupPolling();
+    if (options.silent && isWarmupActive(warmupPlan.value?.job)) {
+      // A transient network error must not freeze the card while a job runs.
+      warmupPollTimer = window.setTimeout(() => {
+        if (token !== warmupToken || channelId.value !== id) return;
+        void loadWarmup({ silent: true, groups: false });
+      }, WARMUP_POLL_MS * 2);
+    }
   } finally {
     if (token === warmupToken) warmupLoading.value = false;
   }

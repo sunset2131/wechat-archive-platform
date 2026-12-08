@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MediaWarmupJob, MediaWarmupPlan } from "./types";
 import {
   isWarmupActive,
+  isWarmupWatching,
   walkCommand,
   warmupGroups,
   warmupMonthLabel,
@@ -107,6 +108,17 @@ describe("warmup helpers", () => {
   it("builds the walk command", () => {
     expect(walkCommand("1@chatroom")).toContain("--conversation 1@chatroom");
     expect(walkCommand(null)).not.toContain("--conversation");
+  });
+
+  it("refuses to interpolate an unsafe conversation name", () => {
+    expect(walkCommand("1@chatroom; rm -rf /")).not.toContain("--conversation");
+    expect(walkCommand("a$(whoami)")).not.toContain("--conversation");
+  });
+
+  it("labels a re-armed watch job as recording", () => {
+    const watching = job({ mode: "watch", status: "pending", started_at: "2026-12-08T03:00:00Z" });
+    expect(isWarmupWatching(watching)).toBe(true);
+    expect(warmupStatusLabel(watching.status)).toBe("排队中");
   });
 
   it("summarises jobs", () => {

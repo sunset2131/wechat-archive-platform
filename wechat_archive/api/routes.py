@@ -836,6 +836,11 @@ def start_media_backfill(
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    db.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
+        )
+    )
     active = db.scalar(
         select(MediaBackfill.id).where(
             MediaBackfill.status.in_(("pending", "running"))
@@ -935,16 +940,42 @@ def _warmup_plan_out(
 ) -> MediaWarmupPlanOut:
     from ..media_warmup.plan import build_plan
 
-    plan = build_plan(db, channel_id=channel_id)
-    rows = [
-        {
-            "conversation": row["conversation"],
-            "username": row["username"],
-            "month": row["month"],
-            "count": row["count"],
-        }
-        for row in (plan.summary() if include_groups else [])
-    ]
+    if include_groups:
+        plan = build_plan(db, channel_id=channel_id)
+        pending_total = len(plan.targets)
+        rows = [
+            {
+                "conversation": row["conversation"],
+                "username": row["username"],
+                "month": row["month"],
+                "count": row["count"],
+            }
+            for row in plan.summary()
+        ]
+    else:
+        pending_total = db.scalar(
+            select(func.count(Message.id))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Account, Account.id == Message.account_id)
+            .join(
+                ChannelSource,
+                (ChannelSource.conversation_id == Message.conversation_id)
+                & (ChannelSource.account_id == Message.account_id),
+            )
+            .where(
+                ChannelSource.channel_id == channel_id,
+                Message.base_type == 3,
+                Message.content_json["md5"].as_string().op("~*")(r"^[0-9a-f]{32}$"),
+                ~select(MessageMedia.id)
+                .where(
+                    MessageMedia.message_id == Message.id,
+                    MessageMedia.variant == "original",
+                    MessageMedia.status == "available",
+                )
+                .exists(),
+            )
+        ) or 0
+        rows = []
     job = db.scalar(
         select(MediaWarmupJob)
         .where(MediaWarmupJob.channel_id == channel_id)
@@ -952,7 +983,7 @@ def _warmup_plan_out(
         .limit(1)
     )
     return MediaWarmupPlanOut(
-        pending_total=len(plan.targets),
+        pending_total=pending_total,
         groups=rows,
         job=MediaWarmupJobOut.model_validate(job) if job else None,
     )
@@ -979,6 +1010,11 @@ def start_media_warmup(
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    db.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
+        )
+    )
     active = db.scalar(
         select(MediaWarmupJob.id).where(
             MediaWarmupJob.status.in_(("pending", "running"))
@@ -991,7 +1027,7 @@ def start_media_warmup(
     )
     if backfill:
         raise HTTPException(status_code=409, detail="a media backfill is active")
-    plan = _warmup_plan_out(db, channel_id)
+    plan = _warmup_plan_out(db, channel_id, include_groups=False)
     job = MediaWarmupJob(
         channel_id=channel_id,
         mode=payload.mode,
@@ -1037,6 +1073,7 @@ def stop_media_warmup(
         job.finished_at = datetime.now(timezone.utc)
         job.worker_id = None
         job.lease_expires_at = None
+        job.next_pass_at = None
     else:
         job.stop_requested = True
     db.commit()
