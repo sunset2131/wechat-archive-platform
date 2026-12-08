@@ -14,7 +14,7 @@ from wechat_archive.config import BASE_DIR, get_settings
 from wechat_archive.services.channel_db import _role_name
 
 FRESH_PREFIX = "wechat_message_test_fresh_"
-HEAD = "a1018eb2476a"
+HEAD = "7c1f0a9d4b22"
 EXPECTED_TABLES = {
     "accounts",
     "admin_users",
@@ -31,6 +31,7 @@ EXPECTED_TABLES = {
     "message_raw",
     "media_assets",
     "media_backfills",
+    "media_warmup_jobs",
     "message_media",
     "message_sources",
     "messages",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, time
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_serializer
 
@@ -218,6 +218,44 @@ class MediaBackfillOut(BaseModel):
 
 class MediaBackfillIn(BaseModel):
     retry_failed: bool = False
+
+
+class MediaWarmupGroupOut(BaseModel):
+    conversation: str
+    username: str
+    month: str
+    count: int
+
+
+class MediaWarmupJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    channel_id: int
+    mode: str
+    minutes: int
+    status: str
+    pending_total: int
+    pending_remaining: int
+    matched: int
+    scanned: int
+    decoded: int
+    error: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class MediaWarmupPlanOut(BaseModel):
+    pending_total: int
+    groups: list[MediaWarmupGroupOut]
+    job: MediaWarmupJobOut | None
+
+
+class MediaWarmupStartIn(BaseModel):
+    mode: Literal["sweep", "watch"] = "sweep"
+    minutes: int = Field(default=15, ge=1, le=240)
 
 
 class ContactOut(BaseModel):

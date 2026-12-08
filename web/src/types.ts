@@ -126,6 +126,40 @@ export interface MediaBackfillJob {
   updated_at?: string | null;
   created_at?: string | null;
 }
+export type MediaWarmupMode = "sweep" | "watch";
+export type MediaWarmupStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
+
+export interface MediaWarmupJob {
+  id: number;
+  channel_id: number;
+  mode: MediaWarmupMode | string;
+  minutes: number;
+  status: MediaWarmupStatus | string;
+  pending_total: number;
+  pending_remaining: number;
+  matched: number;
+  scanned: number;
+  decoded: number;
+  error?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface MediaWarmupGroup {
+  conversation: string;
+  username: string;
+  month: string;
+  count: number;
+}
+
+export interface MediaWarmupPlan {
+  pending_total: number;
+  groups: MediaWarmupGroup[];
+  job: MediaWarmupJob | null;
+}
+
 export interface Run {
   id: number; channel_id: number; trigger_type: string; status: string;
   collection_batch_id?: string | null; collection_batch_size?: number | null;

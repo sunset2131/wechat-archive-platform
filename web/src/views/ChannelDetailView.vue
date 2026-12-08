@@ -27,6 +27,8 @@ import type {
   Channel,
   ChannelSourceItem,
   MediaBackfillJob,
+  MediaWarmupJob,
+  MediaWarmupPlan,
   MessageFilterParams,
   Run,
   RunLog,
@@ -45,6 +47,7 @@ import {
   computeBackfillProgress,
   isBackfillActive,
 } from "../media";
+import { isWarmupActive } from "../warmup";
 import { runStartDisplay, scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
@@ -60,6 +63,7 @@ import ChatReader from "../components/ChatReader.vue";
 import ChannelAccessPanel from "../components/ChannelAccessPanel.vue";
 import ChannelExportModal from "../components/ChannelExportModal.vue";
 import ChannelMediaBackfillCard from "../components/ChannelMediaBackfillCard.vue";
+import MediaWarmupCard from "../components/MediaWarmupCard.vue";
 import CredentialVaultModal from "../components/CredentialVaultModal.vue";
 import StatusPill from "../components/ui/StatusPill.vue";
 import RunBatchBadge from "../components/ui/RunBatchBadge.vue";
@@ -122,6 +126,20 @@ const backfillDrawerOpen = ref(false);
 let backfillToken = 0;
 let backfillPollTimer: number | undefined;
 const BACKFILL_POLL_MS = 2500;
+
+// Per-channel client-assisted image warm-up state
+const warmupPlan = ref<MediaWarmupPlan | null>(null);
+const warmupLoading = ref(false);
+const warmupBusy = ref(false);
+const warmupError = ref("");
+let warmupToken = 0;
+let warmupPollTimer: number | undefined;
+const WARMUP_POLL_MS = 2500;
+const walkConversation = computed(() => {
+  const groups = warmupPlan.value?.groups ?? [];
+  if (!groups.length) return null;
+  return [...groups].sort((a, b) => b.count - a.count)[0].username;
+});
 
 // Scoped export & inherited reader filter state
 const exportModalOpen = ref(false);
@@ -225,6 +243,103 @@ function scheduleBackfillPoll(id: number, token: number) {
     if (token !== backfillToken || channelId.value !== id) return;
     void loadBackfill({ silent: true, autoExpand: true });
   }, BACKFILL_POLL_MS);
+}
+
+function stopWarmupPolling() {
+  if (warmupPollTimer !== undefined) {
+    window.clearTimeout(warmupPollTimer);
+    warmupPollTimer = undefined;
+  }
+}
+
+function scheduleWarmupPoll(id: number, token: number) {
+  stopWarmupPolling();
+  if (!isWarmupActive(warmupPlan.value?.job)) return;
+  warmupPollTimer = window.setTimeout(() => {
+    if (token !== warmupToken || channelId.value !== id) return;
+    void loadWarmup({ silent: true });
+  }, WARMUP_POLL_MS);
+}
+
+async function loadWarmup(options: { silent?: boolean } = {}) {
+  const id = channelId.value;
+  if (!id) return;
+  const token = ++warmupToken;
+  if (!options.silent) warmupLoading.value = true;
+  const wasActive = isWarmupActive(warmupPlan.value?.job);
+  try {
+    const plan = await api<MediaWarmupPlan>(`/channels/${id}/media-warmup`);
+    if (token !== warmupToken || channelId.value !== id) return;
+    warmupPlan.value = plan;
+    warmupError.value = "";
+    const active = isWarmupActive(plan.job);
+    if (wasActive && plan.job && !active) {
+      if (plan.job.status === "completed") {
+        ui.success(
+          plan.job.matched > 0 ? `补回 ${plan.job.matched} 张图片` : "扫描完成",
+          plan.job.matched > 0 ? "新图片已写入归档，可直接在会话中查看。" : "本机没有发现可补回的新图片。",
+        );
+      } else if (plan.job.status === "failed") {
+        ui.error("客户端图片补采中断", plan.job.error || "请检查后重试。");
+      }
+    }
+    scheduleWarmupPoll(id, token);
+  } catch (e) {
+    if (token !== warmupToken || channelId.value !== id) return;
+    if (!options.silent) warmupError.value = (e as Error).message;
+    stopWarmupPolling();
+  } finally {
+    if (token === warmupToken) warmupLoading.value = false;
+  }
+}
+
+async function startWarmup(mode: "sweep" | "watch", minutes: number) {
+  const target = channel.value;
+  if (!target || warmupBusy.value) return;
+  warmupBusy.value = true;
+  warmupError.value = "";
+  try {
+    const job = await api<MediaWarmupJob>(`/channels/${target.id}/media-warmup/start`, {
+      method: "POST",
+      body: JSON.stringify({ mode, minutes }),
+    });
+    if (channelId.value !== target.id) return;
+    if (warmupPlan.value) warmupPlan.value = { ...warmupPlan.value, job };
+    ui.success(
+      mode === "watch" ? "已开始记录本机图片" : "已开始扫描本机图片",
+      mode === "watch"
+        ? `接下来 ${minutes} 分钟会在本机持续检测新落盘的图片。`
+        : "后台会解码本机附件并按消息 MD5 认领。",
+    );
+    scheduleWarmupPoll(target.id, ++warmupToken);
+  } catch (e) {
+    const message = (e as Error).message;
+    warmupError.value = message;
+    ui.error("无法启动客户端图片补采", message);
+  } finally {
+    warmupBusy.value = false;
+  }
+}
+
+async function stopWarmup() {
+  const target = channel.value;
+  if (!target || warmupBusy.value) return;
+  warmupBusy.value = true;
+  try {
+    const job = await api<MediaWarmupJob>(`/channels/${target.id}/media-warmup/stop`, {
+      method: "POST",
+    });
+    if (channelId.value !== target.id) return;
+    if (warmupPlan.value) warmupPlan.value = { ...warmupPlan.value, job };
+    stopWarmupPolling();
+    ui.success("已停止图片补采", "已完成的图片不会回滚。");
+  } catch (e) {
+    const message = (e as Error).message;
+    warmupError.value = message;
+    ui.error("停止失败", message);
+  } finally {
+    warmupBusy.value = false;
+  }
 }
 
 async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } = {}) {
@@ -729,17 +844,23 @@ watch(channelId, () => {
   backfillJob.value = null;
   backfillError.value = "";
   backfillDrawerOpen.value = false;
+  warmupToken += 1;
+  stopWarmupPolling();
+  warmupPlan.value = null;
+  warmupError.value = "";
   exportModalOpen.value = false;
   activeReaderFilterDraft.value = createEmptyFilterDraft();
   activeReaderFilters.value = {};
   error.value = "";
   void load();
+  void loadWarmup();
 });
 
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
   void load();
+  void loadWarmup();
 });
 
 onUnmounted(() => {
@@ -747,6 +868,8 @@ onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onDocKeydown);
   stopBackfillPolling();
+  stopWarmupPolling();
+  warmupToken += 1;
   runLogToken += 1;
   backfillToken += 1;
 });
@@ -1261,6 +1384,20 @@ onUnmounted(() => {
             @resume="resumeBackfill"
             @refresh="loadBackfill()"
           />
+          <div class="mt-3">
+            <MediaWarmupCard
+              :channel-name="channel.name"
+              :plan="warmupPlan"
+              :loading="warmupLoading"
+              :busy="warmupBusy"
+              :error="warmupError"
+              :walk-conversation="walkConversation"
+              :timezone="timeZone"
+              @start="startWarmup"
+              @stop="stopWarmup"
+              @refresh="loadWarmup()"
+            />
+          </div>
         </div>
 
         <div class="flex min-h-0 flex-1 overflow-hidden">

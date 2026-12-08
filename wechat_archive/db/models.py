@@ -382,6 +382,44 @@ class MediaBackfill(Base):
     )
 
 
+class MediaWarmupJob(Base):
+    __tablename__ = "media_warmup_jobs"
+    __table_args__ = (
+        Index(
+            "ux_media_warmup_jobs_one_active",
+            text("(true)"),
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+        Index("ix_media_warmup_jobs_channel", "channel_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("channels.id", ondelete="CASCADE"), nullable=False
+    )
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="sweep")
+    minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    pending_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pending_remaining: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    matched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    scanned: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    decoded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    worker_id: Mapped[str | None] = mapped_column(String(128))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class ChannelRun(Base):
     __tablename__ = "channel_runs"
     __table_args__ = (

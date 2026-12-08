@@ -233,3 +233,18 @@ def remember_xor_key(config_path, value: int) -> None:
                 os.unlink(temporary)
             except OSError:
                 pass
+
+
+def ensure_xor_key(db: Session, account: Account, config_path) -> int | None:
+    """Return the verified account-wide XOR key, learning and persisting it once."""
+    from ..collector.media import _image_key_config
+
+    configured = _image_key_config(config_path).get("xor_key")
+    if not isinstance(configured, int) or not 0 <= configured <= 255:
+        configured = None
+    learned = learn_xor_key(db, account)
+    if learned is not None:
+        if config_path is not None and learned != configured:
+            remember_xor_key(config_path, learned)
+        return learned
+    return configured

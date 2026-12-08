@@ -61,6 +61,7 @@ http://vweixinf.tc.qq.com/110/2040x/stodownload?m=<content-md5>&filekey=<DER>&hy
 |---|---|---|
 | Phase 0 | `plan`（清单）+ `sweep`（全量解码扫描）+ `guided`（边看边补） | 立即开工 |
 | Phase 1 | `auto`（UIA 驱动查看器） | Phase 0 跑完后仍缺 ≥50 张，且手点体验不可接受 |
+| 面板 | 通道详情「客户端图片补采」卡片（sweep/watch，M3） | 已完成并实测 |
 
 评审明确否决了“先写驱动”：驱动最贵最脆，而 Phase 0 可能已经把缺口降到零头。
 
@@ -131,6 +132,22 @@ http://vweixinf.tc.qq.com/110/2040x/stodownload?m=<content-md5>&filekey=<DER>&hy
 
 因此 Phase 1 只能覆盖“仍在服务端保留期内”的图片；对已过期图片，正确做法是记录并停止，
 不无限重试。
+
+## 面板集成（2026-12-08）
+
+通道详情「运行记录」新增「客户端图片补采」卡片，数据来自：
+
+- `GET /api/channels/{id}/media-warmup`：实时待补采清单（会话/月份/张数）+ 最近一次任务；
+- `POST /api/channels/{id}/media-warmup/start`：`{mode: sweep|watch, minutes}`，全局串行；
+- `POST /api/channels/{id}/media-warmup/stop`：pending 直接取消，running 置 `stop_requested`。
+
+后台由 `media_warmup_jobs` 表 + Worker 认领执行（`claim_media_warmup` / `execute_media_warmup`），
+沿用回填的租约与 advisory lock。为降低开销，扫描只遍历该通道会话对应的 `msg/attach/<talkerhash>`
+与 `cache/*/Message/<talkerhash>`；watch 模式后续轮次只处理新文件（`since`）。
+
+界面严格使用项目既有的 Material 3 令牌与组件：填充卡片、`md-*` 字阶、filled/tonal/outlined 按钮、
+M3 wavy 进度条、filter chip、connected button group。走查仍只提供命令行（复制即可），
+不在服务端驱动微信界面。
 
 ## 验收标准
 

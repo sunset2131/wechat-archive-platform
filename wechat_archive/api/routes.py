@@ -30,6 +30,7 @@ from ..db.models import (
     MessageMedia,
     MediaAsset,
     MediaBackfill,
+    MediaWarmupJob,
     NotificationSettings,
     RunLog,
 )
@@ -76,6 +77,9 @@ from .schemas import (
     RunLogOut,
     MediaBackfillOut,
     MediaBackfillIn,
+    MediaWarmupJobOut,
+    MediaWarmupPlanOut,
+    MediaWarmupStartIn,
 )
 from .security import (
     authenticate,
@@ -917,6 +921,105 @@ def resume_media_backfill(
     _=Depends(require_admin),
 ):
     return _set_backfill_state(channel_id, "pending", db)
+
+
+def _warmup_plan_out(db: Session, channel_id: int) -> MediaWarmupPlanOut:
+    from ..media_warmup.plan import build_plan
+
+    plan = build_plan(db, channel_id=channel_id)
+    rows = [
+        {
+            "conversation": row["conversation"],
+            "username": row["username"],
+            "month": row["month"],
+            "count": row["count"],
+        }
+        for row in plan.summary()
+    ]
+    job = db.scalar(
+        select(MediaWarmupJob)
+        .where(MediaWarmupJob.channel_id == channel_id)
+        .order_by(MediaWarmupJob.id.desc())
+        .limit(1)
+    )
+    return MediaWarmupPlanOut(
+        pending_total=len(plan.targets),
+        groups=rows,
+        job=MediaWarmupJobOut.model_validate(job) if job else None,
+    )
+
+
+@router.get("/channels/{channel_id}/media-warmup", response_model=MediaWarmupPlanOut)
+def get_media_warmup(
+    channel_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(current_admin),
+):
+    if db.get(Channel, channel_id) is None:
+        raise HTTPException(status_code=404, detail="channel not found")
+    return _warmup_plan_out(db, channel_id)
+
+
+@router.post("/channels/{channel_id}/media-warmup/start", response_model=MediaWarmupJobOut)
+def start_media_warmup(
+    channel_id: int,
+    payload: MediaWarmupStartIn = MediaWarmupStartIn(),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    if db.get(Channel, channel_id) is None:
+        raise HTTPException(status_code=404, detail="channel not found")
+    active = db.scalar(
+        select(MediaWarmupJob.id).where(
+            MediaWarmupJob.status.in_(("pending", "running"))
+        )
+    )
+    if active:
+        raise HTTPException(status_code=409, detail="another image warm-up is active")
+    plan = _warmup_plan_out(db, channel_id)
+    job = MediaWarmupJob(
+        channel_id=channel_id,
+        mode=payload.mode,
+        minutes=payload.minutes,
+        status="pending",
+        pending_total=plan.pending_total,
+        pending_remaining=plan.pending_total,
+    )
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="another image warm-up is active")
+    db.refresh(job)
+    return MediaWarmupJobOut.model_validate(job)
+
+
+@router.post("/channels/{channel_id}/media-warmup/stop", response_model=MediaWarmupJobOut)
+def stop_media_warmup(
+    channel_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    job = db.scalar(
+        select(MediaWarmupJob)
+        .where(
+            MediaWarmupJob.channel_id == channel_id,
+            MediaWarmupJob.status.in_(("pending", "running")),
+        )
+        .order_by(MediaWarmupJob.id.desc())
+        .with_for_update()
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="active image warm-up not found")
+    if job.status == "pending":
+        job.status = "cancelled"
+        job.finished_at = datetime.now(timezone.utc)
+    else:
+        job.stop_requested = True
+    db.commit()
+    db.refresh(job)
+    return MediaWarmupJobOut.model_validate(job)
 
 
 @router.get("/channels/{channel_id}/runs", response_model=list[ChannelRunOut])

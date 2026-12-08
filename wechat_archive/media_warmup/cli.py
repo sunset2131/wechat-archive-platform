@@ -25,7 +25,7 @@ import hashlib
 from .plan import WarmupTarget, build_plan, filter_targets
 from .sweep import mark_expired, sweep_missing
 from .viewer import WindowsViewerWalker, walk_viewer
-from .harvest import learn_xor_key, remember_xor_key
+from .harvest import ensure_xor_key
 
 logger = get_logger(__name__)
 
@@ -106,20 +106,6 @@ def _account_row(db, wxid: str) -> Account:
     return account
 
 
-def _ensure_xor_key(db, account, config_path) -> int | None:
-    from ..collector.media import _image_key_config
-
-    configured = _image_key_config(config_path).get("xor_key")
-    if not isinstance(configured, int) or not 0 <= configured <= 255:
-        configured = None
-    learned = learn_xor_key(db, account)
-    if learned is not None:
-        if config_path is not None and learned != configured:
-            remember_xor_key(config_path, learned)
-        return learned
-    return configured
-
-
 def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) -> int:
     active = _active_backfill()
     if active is not None and args.apply:
@@ -130,7 +116,7 @@ def _run_sweep(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str)
             account = _account_row(db, wxid)
             from ..archive.media import _account_config_path
 
-            xor_key = _ensure_xor_key(db, account, _account_config_path(account))
+            xor_key = ensure_xor_key(db, account, _account_config_path(account))
             remaining = [target for target in targets if target.account_wxid == wxid]
             result = sweep_missing(
                 db,
@@ -196,7 +182,7 @@ def _run_guided(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str
         from ..archive.media import _account_config_path
 
         xor_key = (
-            _ensure_xor_key(db, account, _account_config_path(account))
+            ensure_xor_key(db, account, _account_config_path(account))
             if args.apply
             else None
         )
@@ -252,7 +238,7 @@ def _run_walk(args: argparse.Namespace, targets: list[WarmupTarget], wxid: str) 
         account = _account_row(db, wxid)
         from ..archive.media import _account_config_path
 
-        xor_key = _ensure_xor_key(db, account, _account_config_path(account))
+        xor_key = ensure_xor_key(db, account, _account_config_path(account))
 
         talker_hash = None
         if args.conversation:
