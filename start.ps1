@@ -34,19 +34,34 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments, [string]$Failure
     if ($LASTEXITCODE -ne 0) { throw "$Failure ($LASTEXITCODE)" }
 }
 
-function Invoke-PythonScript([string]$Script, [string[]]$ScriptArguments) {
+function Invoke-PythonScript([string]$Script, [string[]]$ScriptArguments, [switch]$NoSite) {
     $encodedScript = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script))
     $bootstrap = 'import base64,sys;exec(base64.b64decode(sys.argv[1]))'
-    $scriptLocation = $env:TEMP
-    if ([string]::IsNullOrWhiteSpace($scriptLocation) -or -not (Test-Path -LiteralPath $scriptLocation -PathType Container)) {
-        $scriptLocation = $env:SystemRoot
+    $locationPushed = $false
+    if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and (Test-Path -LiteralPath $env:TEMP -PathType Container)) {
+        try {
+            Push-Location -LiteralPath $env:TEMP -ErrorAction Stop
+            $locationPushed = $true
+        } catch {
+            $locationPushed = $false
+        }
     }
-    if ([string]::IsNullOrWhiteSpace($scriptLocation) -or -not (Test-Path -LiteralPath $scriptLocation -PathType Container)) {
+    if (-not $locationPushed -and -not [string]::IsNullOrWhiteSpace($env:SystemRoot) -and (Test-Path -LiteralPath $env:SystemRoot -PathType Container)) {
+        try {
+            Push-Location -LiteralPath $env:SystemRoot -ErrorAction Stop
+            $locationPushed = $true
+        } catch {
+            $locationPushed = $false
+        }
+    }
+    if (-not $locationPushed) {
         throw '找不到可用于 Python 环境探测的临时目录或 Windows 目录。'
     }
-    Push-Location -LiteralPath $scriptLocation
     try {
-        $output = @(& $python -c $bootstrap $encodedScript @ScriptArguments)
+        $arguments = @()
+        if ($NoSite) { $arguments += '-S' }
+        $arguments += @('-c', $bootstrap, $encodedScript) + $ScriptArguments
+        $output = @(& $python @arguments)
         $exitCode = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -185,6 +200,15 @@ function Initialize-Python {
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
         Invoke-Checked 'py.exe' @('-3.11', '-m', 'venv', '.venv311') '创建 Python 环境失败'
     }
+    $pythonSitePackages = Join-Path (Split-Path -Parent (Split-Path -Parent $python)) 'Lib\site-packages'
+    if (-not (Test-Path -LiteralPath $pythonSitePackages -PathType Container)) {
+        throw "找不到虚拟环境的 site-packages 目录：$pythonSitePackages"
+    }
+    $projectRootPath = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $previousProjectPath = [IO.Path]::GetFullPath($previousProject).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $previousProjectPrefix = $previousProjectPath + [IO.Path]::DirectorySeparatorChar
+    $previousProjectCanBeCleaned = $previousProjectPath -ne $projectRootPath -and
+        -not $projectRootPath.StartsWith($previousProjectPrefix, [StringComparison]::OrdinalIgnoreCase)
     $pythonProbe = @'
 import json
 import base64
@@ -269,9 +293,90 @@ sys.exit(
     )
 )
 '@
+    $repairBrokenSitePaths = @'
+import locale
+import os
+import sys
+from pathlib import Path
+
+site_packages = Path(sys.argv[2]).resolve()
+legacy_roots = {Path(value).resolve() for value in sys.argv[3:]}
+legacy_roots = {
+    root
+    for root in legacy_roots
+    if root != site_packages and root not in site_packages.parents
+}
+encodings = {'utf-8', 'utf-8-sig', locale.getpreferredencoding(False)}
+if os.name == 'nt':
+    encodings.add('mbcs')
+removed_path_entries = 0
+removed_egg_links = 0
+
+def points_to_legacy_root(raw_line):
+    for encoding in encodings:
+        try:
+            value = raw_line.decode(encoding, errors='surrogateescape').strip()
+        except LookupError:
+            continue
+        if not value or value.startswith('#') or value.startswith(('import ', 'import\t')):
+            continue
+        try:
+            path = Path(value.strip('"'))
+            if not path.is_absolute():
+                path = site_packages / path
+            path = path.resolve()
+        except (OSError, ValueError):
+            continue
+        if any(path == root or root in path.parents for root in legacy_roots):
+            return True
+    return False
+
+for path_file in site_packages.glob('*.pth'):
+    if path_file.name.lower() == 'distutils-precedence.pth':
+        continue
+    try:
+        lines = path_file.read_bytes().splitlines(keepends=True)
+    except OSError:
+        continue
+    kept = [line for line in lines if not points_to_legacy_root(line)]
+    if kept != lines:
+        removed_path_entries += len(lines) - len(kept)
+        if kept:
+            path_file.write_bytes(b''.join(kept))
+        else:
+            path_file.unlink()
+
+for egg_link in site_packages.glob('*.egg-link'):
+    try:
+        target = next((line for line in egg_link.read_bytes().splitlines() if line.strip()), b'')
+    except OSError:
+        continue
+    if target and points_to_legacy_root(target):
+        egg_link.unlink()
+        removed_egg_links += 1
+if removed_path_entries:
+    print(f'removed-path-entries={removed_path_entries}')
+if removed_egg_links:
+    print(f'removed-egg-links={removed_egg_links}')
+'@
     $probeResult = Invoke-PythonScript $pythonProbe @($PSScriptRoot)
     $probeOutput = @($probeResult.Output)
     $probeExitCode = $probeResult.ExitCode
+    if ($probeExitCode -ne 0) {
+        if ($previousProjectCanBeCleaned) {
+            $repairResult = Invoke-PythonScript $repairBrokenSitePaths @($pythonSitePackages, $previousProject) -NoSite
+            if ($repairResult.ExitCode -eq 0) {
+                if ($repairResult.Output.Count -gt 0) {
+                    Write-Host "修复 Python 启动路径：$($repairResult.Output -join '，')"
+                }
+                $probeResult = Invoke-PythonScript $pythonProbe @($PSScriptRoot)
+                $probeOutput = @($probeResult.Output)
+                $probeExitCode = $probeResult.ExitCode
+            } else {
+                Write-Warning "清理旧 Python 启动路径失败（退出码 $($repairResult.ExitCode)），将继续验证环境。"
+            }
+        }
+    }
     if ($probeExitCode -ne 0) {
         if ($probeOutput -contains 'legacy-cli-installed') {
             Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
@@ -281,30 +386,52 @@ sys.exit(
                 Where-Object { $_ -like 'stale-source-b64=*' } |
                 ForEach-Object {
                     $encodedRoot = $_.Substring('stale-source-b64='.Length)
-                    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedRoot))
+                    try {
+                        $decodedRoot = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedRoot))
+                        if (-not [string]::IsNullOrWhiteSpace($decodedRoot)) { $decodedRoot }
+                    } catch {
+                        $shownMarker = if ($encodedRoot.Length -gt 48) { $encodedRoot.Substring(0, 48) + '…' } else { $encodedRoot }
+                        Write-Warning "忽略无法解析的 Python 旧路径标记 '$shownMarker'：$($_.Exception.Message)"
+                    }
                 }
         )
         if ($staleSources.Count -gt 0) {
             $cleanupLegacyPaths = @'
 import re
+import locale
+import os
 import sys
-import sysconfig
 from pathlib import Path
 
-site_packages = Path(sysconfig.get_path('purelib')).resolve()
-stale_roots = {Path(value).resolve() for value in sys.argv[2:]}
+site_packages = Path(sys.argv[2]).resolve()
+stale_roots = set()
+for value in sys.argv[3:]:
+    root = Path(value).resolve()
+    if root == site_packages or root in site_packages.parents:
+        continue
+    stale_roots.add(root)
+
+locale_encoding = locale.getpreferredencoding(False)
+encodings = {'utf-8', 'utf-8-sig', locale_encoding}
+if os.name == 'nt':
+    encodings.add('mbcs')
+removed_path_entries = 0
+removed_egg_links = 0
+removed_editable_files = 0
 
 def is_stale_path(value):
     if isinstance(value, bytes):
-        candidates = {
-            value.decode('utf-8', errors='surrogateescape'),
-            value.decode(locale_encoding, errors='surrogateescape'),
-        }
+        candidates = set()
+        for encoding in encodings:
+            try:
+                candidates.add(value.decode(encoding, errors='surrogateescape'))
+            except LookupError:
+                continue
     else:
         candidates = {value}
     for candidate in candidates:
         candidate = candidate.strip()
-        if not candidate or candidate.startswith('#') or candidate.startswith('import '):
+        if not candidate or candidate.startswith('#') or candidate.startswith(('import ', 'import\t')):
             continue
         try:
             path = Path(candidate.strip('"'))
@@ -317,7 +444,6 @@ def is_stale_path(value):
             return True
     return False
 
-locale_encoding = __import__('locale').getpreferredencoding(False)
 for path_file in site_packages.glob('*.pth'):
     if path_file.name.lower() == 'distutils-precedence.pth':
         continue
@@ -331,6 +457,7 @@ for path_file in site_packages.glob('*.pth'):
         if not is_stale_path(line)
     ]
     if kept != lines:
+        removed_path_entries += len(lines) - len(kept)
         if kept:
             path_file.write_bytes(b''.join(kept))
         else:
@@ -343,14 +470,39 @@ for egg_link in site_packages.glob('*.egg-link'):
         continue
     if target and is_stale_path(target):
         egg_link.unlink()
+        removed_egg_links += 1
 
 def contains_stale_root(path):
     try:
-        text = path.read_text(encoding='utf-8', errors='surrogateescape').casefold()
+        raw = path.read_bytes()
     except OSError:
         return False
+    text = ''
+    for encoding in encodings:
+        try:
+            text += raw.decode(encoding, errors='surrogateescape').casefold()
+        except LookupError:
+            continue
     for root in stale_roots:
-        variants = (str(root), str(root).replace('\\', '/'), repr(str(root))[1:-1])
+        root_text = str(root).rstrip('\\/')
+        forward_root = root_text.replace('\\', '/')
+        escaped_root = repr(root_text)[1:-1]
+        escaped_forward_root = repr(forward_root)[1:-1]
+        variants = (
+            root_text + '\\',
+            root_text + '/',
+            root_text + "'",
+            root_text + '"',
+            forward_root + '/',
+            forward_root + "'",
+            forward_root + '"',
+            repr(root_text + '\\')[1:-1],
+            repr(root_text + '/')[1:-1],
+            escaped_root + "'",
+            escaped_root + '"',
+            escaped_forward_root + "'",
+            escaped_forward_root + '"',
+        )
         if any(variant.casefold() in text for variant in variants):
             return True
     return False
@@ -363,13 +515,25 @@ for editable_pth in site_packages.glob('__editable__*.pth'):
     finder_modules = [site_packages / f'{name}.py' for name in imports]
     if any(finder.is_file() and contains_stale_root(finder) for finder in finder_modules):
         editable_pth.unlink()
+        removed_editable_files += 1
         for finder in finder_modules:
             if finder.is_file() and contains_stale_root(finder):
                 finder.unlink()
+                removed_editable_files += 1
+if removed_path_entries:
+    print(f'removed-path-entries={removed_path_entries}')
+if removed_egg_links:
+    print(f'removed-egg-links={removed_egg_links}')
+if removed_editable_files:
+    print(f'removed-editable-files={removed_editable_files}')
 '@
-            $cleanupResult = Invoke-PythonScript $cleanupLegacyPaths $staleSources
+            $cleanupArguments = @($pythonSitePackages) + $staleSources
+            $cleanupResult = Invoke-PythonScript $cleanupLegacyPaths $cleanupArguments -NoSite
             if ($cleanupResult.ExitCode -ne 0) {
                 throw "清理旧 Python 源码路径失败 ($($cleanupResult.ExitCode))"
+            }
+            if ($cleanupResult.Output.Count -gt 0) {
+                Write-Host "清理旧 Python 源码路径：$($cleanupResult.Output -join '，')"
             }
         }
         Invoke-Checked $python @('-m', 'pip', 'install', '-e', '.[server,test]') '安装 Python 依赖失败'
