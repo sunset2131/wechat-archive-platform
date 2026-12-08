@@ -17,6 +17,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = BASE_DIR / ".env"
 
 
+def _state_data_dir() -> Path | None:
+    """Fall back to the value written by `mobile-office-cli init`."""
+
+    from .mobile_office.discovery import read_state
+
+    value = read_state().get("data_dir")
+    return Path(value).expanduser() if value else None
+
+
+def _state_dll() -> Path | None:
+    """Fall back to the init state file or the DLL shipped with the package."""
+
+    from .mobile_office.discovery import default_dll
+
+    return default_dll()
+
+
 def validate_admin_password(value: str) -> str:
     try:
         byte_length = len(value.encode("utf-8"))
@@ -92,12 +109,12 @@ class Settings(BaseSettings):
         default_factory=lambda: Path.home() / ".wechat-cli",
         validation_alias="WECHAT_CLI_HOME",
     )
-    mobile_office_data_dir: Path = Field(
-        default=Path(r"D:\System\Documents\yidongbangong"),
+    mobile_office_data_dir: Path | None = Field(
+        default_factory=_state_data_dir,
         validation_alias="MOBILE_OFFICE_DATA_DIR",
     )
     mobile_office_sqlcipher_dll: Path | None = Field(
-        default=None,
+        default_factory=_state_dll,
         validation_alias="MOBILE_OFFICE_SQLCIPHER_DLL",
         repr=False,
     )
@@ -196,10 +213,12 @@ class Settings(BaseSettings):
         cls, value: str | os.PathLike[str] | None, info: ValidationInfo
     ) -> Path | None:
         if value is None or (isinstance(value, str) and not value.strip()):
-            if info.field_name in {"mobile_office_sqlcipher_dll", "mobile_office_keys_file"}:
+            if info.field_name in {
+                "mobile_office_sqlcipher_dll",
+                "mobile_office_keys_file",
+                "mobile_office_data_dir",
+            }:
                 return None
-            if info.field_name == "mobile_office_data_dir":
-                return Path(r"D:\System\Documents\yidongbangong")
             if info.field_name == "wechat_cli_home":
                 return Path.home() / ".wechat-cli"
             return Path.cwd()
@@ -226,7 +245,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_mobile_office_paths(self) -> "Settings":
-        if self.mobile_office_data_dir.exists() and not self.mobile_office_data_dir.is_dir():
+        if (
+            self.mobile_office_data_dir is not None
+            and self.mobile_office_data_dir.exists()
+            and not self.mobile_office_data_dir.is_dir()
+        ):
             raise ValueError("MOBILE_OFFICE_DATA_DIR must point to a directory")
         if self.mobile_office_sqlcipher_dll is not None and self.mobile_office_sqlcipher_dll.exists():
             if not self.mobile_office_sqlcipher_dll.is_file():

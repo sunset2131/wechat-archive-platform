@@ -14,8 +14,10 @@ from ..mobile_office.reader import MobileOfficeReader, MobileOfficeReadError
 
 def reader_for_platform() -> MobileOfficeReader:
     settings = get_settings()
-    if settings.mobile_office_sqlcipher_dll is None:
-        raise MobileOfficeReadError("MOBILE_OFFICE_SQLCIPHER_DLL is not configured")
+    if settings.mobile_office_data_dir is None:
+        raise MobileOfficeReadError(
+            "MOBILE_OFFICE_DATA_DIR is not configured and no init state was found"
+        )
     return MobileOfficeReader(
         settings.mobile_office_data_dir,
         settings.secret_key,

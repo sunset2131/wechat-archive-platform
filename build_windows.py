@@ -149,25 +149,33 @@ if result.returncode == 0:
             shutil.copy2(exe_path, dest_path)
             print(f"\n  已复制到: {dest_path}")
         
-        mobile_result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "PyInstaller",
-                "--clean",
-                "--onefile",
-                "--name",
-                "mobile-office-cli",
-                "--distpath",
-                mobile_dist,
-                "--workpath",
-                mobile_build,
-                "--specpath",
-                mobile_build,
-                "entry_mobile_office.py",
-            ],
-            check=False,
+        mobile_dll = os.path.join(
+            "wechat_archive", "mobile_office", "bin", "e_sqlcipher_x64.dll"
         )
+        mobile_args = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--clean",
+            "--onefile",
+            "--name",
+            "mobile-office-cli",
+            "--distpath",
+            mobile_dist,
+            "--workpath",
+            mobile_build,
+            "--specpath",
+            mobile_build,
+        ]
+        if os.path.exists(mobile_dll):
+            mobile_args += [
+                "--add-data",
+                f"{mobile_dll}{os.pathsep}wechat_archive/mobile_office/bin",
+            ]
+        else:
+            print("\n[!] 未找到 wechat_archive/mobile_office/bin/e_sqlcipher_x64.dll，打包产物不含 SQLCipher 库")
+        mobile_args.append("entry_mobile_office.py")
+        mobile_result = subprocess.run(mobile_args, check=False)
         if mobile_result.returncode != 0:
             print("\n[!] mobile-office-cli PyInstaller 失败")
             sys.exit(1)

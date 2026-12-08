@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .credentials import derive_candidates
+from .discovery import default_dll
 from .identity import IdentityError, account_identity
 
 BUSY_TIMEOUT_MS = 5000
@@ -104,7 +106,7 @@ class _SqlCipher:
         if struct.calcsize("P") != 8:
             raise MobileOfficeReadError("Mobile Office SQLCipher requires a 64-bit Python runtime")
         if not dll_path.is_file():
-            raise MobileOfficeReadError("MOBILE_OFFICE_SQLCIPHER_DLL must point to an authorized x64 SQLCipher DLL")
+            raise MobileOfficeReadError("MOBILE_OFFICE_SQLCIPHER_DLL must point to a 64-bit SQLCipher library")
         if not is_x64_pe_dll(dll_path):
             raise MobileOfficeReadError("MOBILE_OFFICE_SQLCIPHER_DLL must be a 64-bit Windows DLL")
         try:
@@ -229,13 +231,15 @@ class MobileOfficeReader:
         self,
         data_dir: Path | str,
         secret_key: str,
-        dll_path: Path | str,
+        dll_path: Path | str | None = None,
         keys_file: Path | str | None = None,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.secret_key = secret_key
-        self.dll_path = Path(dll_path).expanduser().resolve()
+        self.dll_path = Path(dll_path).expanduser().resolve() if dll_path else None
         self.keys_file = Path(keys_file).expanduser().resolve() if keys_file else None
+        self._explicit_key_cache: dict[str, str] | None = None
+        self._credentials: dict[str, str] = {}
 
     def list_accounts(self) -> list[MobileOfficeAccount]:
         if not self.data_dir.is_dir():
@@ -258,18 +262,77 @@ class MobileOfficeReader:
                 return account
         raise MobileOfficeReadError("Mobile Office account not found or identity does not match this host")
 
-    def _connect(self, account: MobileOfficeAccount, database: str) -> _SqlCipher:
-        if self.keys_file is None:
-            raise MobileOfficeReadError("Configure MOBILE_OFFICE_KEYS_FILE with authorized SQLCipher credentials")
+    def _dll(self) -> Path:
+        if self.dll_path is not None:
+            return self.dll_path
+        resolved = default_dll()
+        if resolved is None:
+            raise MobileOfficeReadError(
+                "No SQLCipher DLL found; run `mobile-office-cli init` "
+                "or set MOBILE_OFFICE_SQLCIPHER_DLL"
+            )
+        return resolved
+
+    def _configured_keys(self) -> dict[str, str]:
+        if self._explicit_key_cache is not None:
+            return self._explicit_key_cache
+        keys: dict[str, str] = {}
+        if self.keys_file is not None:
+            try:
+                data = json.loads(self.keys_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise MobileOfficeReadError("Unable to read MOBILE_OFFICE_KEYS_FILE as UTF-8 JSON") from None
+            if isinstance(data, dict):
+                keys = {
+                    str(name): value
+                    for name, value in data.items()
+                    if isinstance(value, str) and value and "\0" not in value
+                }
+        self._explicit_key_cache = keys
+        return keys
+
+    def _opens(self, account: MobileOfficeAccount, credential: str) -> bool:
         try:
-            keys = json.loads(self.keys_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise MobileOfficeReadError("Unable to read MOBILE_OFFICE_KEYS_FILE as UTF-8 JSON") from None
-        key = keys.get(account.account_id) if isinstance(keys, dict) else None
-        if not isinstance(key, str) or not key or "\0" in key:
-            raise MobileOfficeReadError("No valid SQLCipher credential configured for this account")
+            with _SqlCipher(
+                account.account_dir / "sqlite" / "DataBases_msg.db", credential, self._dll()
+            ) as db:
+                db.query("SELECT count(*) AS n FROM sqlite_master")
+        except MobileOfficeReadError:
+            return False
+        return True
+
+    def credential(self, account: MobileOfficeAccount) -> str:
+        """Return a credential proven to open this account's message database."""
+
+        cached = self._credentials.get(account.account_id)
+        if cached:
+            return cached
+        configured = self._configured_keys().get(account.account_id)
+        if configured is not None:
+            if not self._opens(account, configured):
+                raise MobileOfficeReadError(
+                    "Configured credential for this account cannot open the database"
+                )
+            self._credentials[account.account_id] = configured
+            return configured
+        for candidate in derive_candidates(account.account_dir.name):
+            if self._opens(account, candidate):
+                self._credentials[account.account_id] = candidate
+                return candidate
+        raise MobileOfficeReadError(
+            "No SQLCipher credential could open this account; "
+            "configure MOBILE_OFFICE_KEYS_FILE to supply one"
+        )
+
+    def verify(self, account_id: str) -> None:
+        """Raise unless a working credential opens this account."""
+
+        self.credential(self._account(account_id))
+
+    def _connect(self, account: MobileOfficeAccount, database: str) -> _SqlCipher:
+        credential = self.credential(account)
         path = account.account_dir / "sqlite" / database
-        return _SqlCipher(path, key, self.dll_path)
+        return _SqlCipher(path, credential, self._dll())
 
     def list_groups(self, account_id: str) -> list[MobileOfficeGroup]:
         account = self._account(account_id)

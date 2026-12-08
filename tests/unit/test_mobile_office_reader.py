@@ -191,24 +191,84 @@ def test_sqlcipher_open_error_closes_non_null_native_handle(tmp_path, monkeypatc
     assert calls["close"] == 1
 
 
-def test_opens_only_with_the_configured_account_credential(tmp_path, monkeypatch) -> None:
+def _stub_sqlcipher(monkeypatch, accepted: set[str], calls: list[str]):
     from wechat_archive.mobile_office import reader as reader_module
 
-    account = MobileOfficeAccount("fixture-account", "Fixture", tmp_path)
-    dll = tmp_path / "fixture.dll"
-    reader = MobileOfficeReader(tmp_path, "identity-fixture", dll)
-    with pytest.raises(MobileOfficeReadError, match="MOBILE_OFFICE_KEYS_FILE"):
-        reader._connect(account, "DataBases_msg.db")
+    class Stub:
+        def __init__(self, path, key, dll_path):
+            calls.append(key)
+            self.key = key
 
+        def __enter__(self):
+            if self.key not in accepted:
+                raise MobileOfficeReadError("wrong key")
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def query(self, sql):
+            return []
+
+    monkeypatch.setattr(reader_module, "_SqlCipher", Stub)
+
+
+def test_derives_the_working_credential_without_a_keys_file(tmp_path, monkeypatch) -> None:
+    from wechat_archive.mobile_office.credentials import derive_candidates
+
+    account_dir = tmp_path / "13800138000"
+    account_dir.mkdir()
+    account = MobileOfficeAccount("fixture-account", "Fixture", account_dir)
+    candidates = derive_candidates(account_dir.name)
+    expected = candidates[-1]
+    calls: list[str] = []
+    _stub_sqlcipher(monkeypatch, {expected}, calls)
+
+    reader = MobileOfficeReader(tmp_path, "identity-fixture", tmp_path / "fixture.dll")
+
+    assert reader.credential(account) == expected
+    assert calls[0] != expected and calls[-1] == expected
+    cached = len(calls)
+    assert reader.credential(account) == expected
+    assert len(calls) == cached
+
+
+def test_keys_file_entry_overrides_the_derived_credential(tmp_path, monkeypatch) -> None:
+    account_dir = tmp_path / "13800138000"
+    account_dir.mkdir()
+    account = MobileOfficeAccount("fixture-account", "Fixture", account_dir)
+    calls: list[str] = []
+    _stub_sqlcipher(monkeypatch, {"issued-credential"}, calls)
     keys = tmp_path / "keys.json"
-    keys.write_text(json.dumps({"other-account": "test-only"}), encoding="utf-8")
-    reader = MobileOfficeReader(tmp_path, "identity-fixture", dll, keys)
-    with pytest.raises(MobileOfficeReadError, match="for this account"):
-        reader._connect(account, "DataBases_msg.db")
+    keys.write_text(json.dumps({account.account_id: "issued-credential"}), encoding="utf-8")
 
-    keys.write_text(json.dumps({account.account_id: "synthetic-key"}), encoding="utf-8")
-    calls = []
-    monkeypatch.setattr(reader_module, "_SqlCipher", lambda *args: calls.append(args))
-    reader._connect(account, "DataBases_msg.db")
+    reader = MobileOfficeReader(tmp_path, "identity-fixture", tmp_path / "fixture.dll", keys)
 
-    assert calls == [(tmp_path / "sqlite" / "DataBases_msg.db", "synthetic-key", dll)]
+    assert reader.credential(account) == "issued-credential"
+    assert calls == ["issued-credential"]
+
+
+def test_unusable_keys_file_entry_fails_instead_of_falling_back(tmp_path, monkeypatch) -> None:
+    account_dir = tmp_path / "13800138000"
+    account_dir.mkdir()
+    account = MobileOfficeAccount("fixture-account", "Fixture", account_dir)
+    _stub_sqlcipher(monkeypatch, {"issued-credential"}, [])
+    keys = tmp_path / "keys.json"
+    keys.write_text(json.dumps({account.account_id: "stale"}), encoding="utf-8")
+
+    reader = MobileOfficeReader(tmp_path, "identity-fixture", tmp_path / "fixture.dll", keys)
+
+    with pytest.raises(MobileOfficeReadError, match="Configured credential"):
+        reader.credential(account)
+
+
+def test_no_working_credential_names_the_keys_file_override(tmp_path, monkeypatch) -> None:
+    account_dir = tmp_path / "13800138000"
+    account_dir.mkdir()
+    account = MobileOfficeAccount("fixture-account", "Fixture", account_dir)
+    _stub_sqlcipher(monkeypatch, set(), [])
+
+    reader = MobileOfficeReader(tmp_path, "identity-fixture", tmp_path / "fixture.dll")
+
+    with pytest.raises(MobileOfficeReadError, match="MOBILE_OFFICE_KEYS_FILE"):
+        reader.credential(account)

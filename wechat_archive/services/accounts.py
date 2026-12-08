@@ -48,7 +48,7 @@ def sync_mobile_office_account_rows(db: Session) -> list[Account]:
     settings = get_settings()
     accounts: list[Account] = []
     try:
-        if settings.mobile_office_sqlcipher_dll is None or settings.mobile_office_keys_file is None:
+        if settings.mobile_office_data_dir is None:
             return accounts
         reader = reader_for_platform()
         for local_account in reader.list_accounts():

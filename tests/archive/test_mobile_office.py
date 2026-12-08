@@ -176,8 +176,7 @@ def test_mobile_account_discovery_is_idempotent(db, monkeypatch, tmp_path):
             return [source]
 
     settings = get_settings()
-    monkeypatch.setattr(settings, "mobile_office_sqlcipher_dll", tmp_path / "fixture.dll")
-    monkeypatch.setattr(settings, "mobile_office_keys_file", tmp_path / "fixture.json")
+    monkeypatch.setattr(settings, "mobile_office_data_dir", tmp_path)
     monkeypatch.setattr(accounts, "reader_for_platform", Reader)
 
     first, = accounts.sync_mobile_office_account_rows(db)

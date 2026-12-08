@@ -10,7 +10,15 @@ from typing import Any
 
 import click
 
-from .reader import MobileOfficeReader, MobileOfficeReadError
+from .discovery import (
+    bundled_dll,
+    discover_data_dir,
+    has_accounts,
+    is_runtime_temp,
+    read_state,
+    write_state,
+)
+from .reader import MobileOfficeReader, MobileOfficeReadError, is_x64_pe_dll
 
 
 def _config_value(name: str, default: str = "") -> str:
@@ -32,14 +40,28 @@ def _config_value(name: str, default: str = "") -> str:
 
 
 def _reader() -> MobileOfficeReader:
-    data_dir = _config_value("MOBILE_OFFICE_DATA_DIR", r"D:\System\Documents\yidongbangong")
-    dll_path = _config_value("MOBILE_OFFICE_SQLCIPHER_DLL", ".")
+    state = read_state()
+    data_dir = (
+        _config_value("MOBILE_OFFICE_DATA_DIR")
+        or state.get("data_dir")
+        or ""
+    )
+    if not data_dir:
+        discovered = discover_data_dir()
+        data_dir = str(discovered) if discovered else ""
+    if not data_dir:
+        raise MobileOfficeReadError(
+            "Mobile Office data directory not found; run `mobile-office-cli init` "
+            "or set MOBILE_OFFICE_DATA_DIR"
+        )
+    dll_path = _config_value("MOBILE_OFFICE_SQLCIPHER_DLL")
     keys_file = _config_value("MOBILE_OFFICE_KEYS_FILE")
     secret = _config_value("ARCHIVE_SECRET_KEY")
     if not secret:
         raise MobileOfficeReadError("ARCHIVE_SECRET_KEY is required to identify Mobile Office accounts")
     return MobileOfficeReader(
-        os.path.expandvars(data_dir), secret, os.path.expandvars(dll_path),
+        os.path.expandvars(data_dir), secret,
+        os.path.expandvars(dll_path) if dll_path else None,
         os.path.expandvars(keys_file) if keys_file else None,
     )
 
@@ -58,6 +80,78 @@ def _emit(value: Any, output_format: str) -> None:
 @click.group()
 def cli() -> None:
     """Read Mobile Office messages from local SQLCipher databases."""
+
+
+@cli.command("init")
+@click.option("--data-dir", "data_dir", default=None, help="移动办公数据根目录（默认自动探测）")
+@click.option("--dll", "dll_path", default=None, help="SQLCipher DLL 路径（默认使用随包 DLL）")
+@click.option("--force", is_flag=True, help="忽略已保存的状态重新探测")
+def init_command(data_dir: str | None, dll_path: str | None, force: bool) -> None:
+    """Auto-detect the data directory and DLL, verify accounts, and save state."""
+
+    state = {} if force else read_state()
+    root = data_dir or _config_value("MOBILE_OFFICE_DATA_DIR") or state.get("data_dir")
+    if root:
+        candidate = Path(os.path.expandvars(os.path.expanduser(root)))
+        if not has_accounts(candidate):
+            raise click.ClickException(f"目录下未找到账号数据：{candidate}")
+    else:
+        discovered = discover_data_dir()
+        if discovered is None:
+            raise click.ClickException(
+                "未找到移动办公数据目录；请用 --data-dir 指定（根目录下每个账号一个子目录）"
+            )
+        candidate = discovered
+
+    library = dll_path or _config_value("MOBILE_OFFICE_SQLCIPHER_DLL") or state.get("sqlcipher_dll")
+    if library:
+        library_path = Path(os.path.expandvars(os.path.expanduser(library)))
+        if not library_path.is_file() or not is_x64_pe_dll(library_path):
+            raise click.ClickException(f"不是有效的 64 位 SQLCipher DLL：{library_path}")
+    else:
+        bundled = bundled_dll()
+        if bundled is None:
+            raise click.ClickException("未找到 SQLCipher DLL；请用 --dll 指定")
+        library_path = bundled
+
+    secret = _config_value("ARCHIVE_SECRET_KEY")
+    if not secret:
+        raise click.ClickException("ARCHIVE_SECRET_KEY 未配置；移动办公账号 ID 依赖该密钥")
+
+    reader = MobileOfficeReader(candidate, secret, library_path)
+    accounts = reader.list_accounts()
+    if not accounts:
+        raise click.ClickException(f"账号目录为空或无法识别：{candidate}")
+
+    readable = 0
+    report: list[str] = []
+    for account in accounts:
+        label = f"{account.account_id[:31]}…"
+        try:
+            reader.verify(account.account_id)
+        except MobileOfficeReadError as exc:
+            report.append(f"  [失败] {label}  {exc}")
+        else:
+            readable += 1
+            report.append(f"  [可读] {label}")
+
+    persisted_dll = None if is_runtime_temp(library_path) else library_path.resolve()
+    target = write_state(candidate.resolve(), persisted_dll)
+    click.echo(f"数据目录：{candidate.resolve()}")
+    if persisted_dll is None:
+        click.echo("SQLCipher DLL：随包提供（运行期自动解析）")
+    else:
+        click.echo(f"SQLCipher DLL：{library_path.resolve()}")
+    click.echo(f"状态文件：{target}")
+    click.echo(f"账号 {len(accounts)} 个，凭据验证通过 {readable} 个")
+    for line in report:
+        click.echo(line)
+    if readable != len(accounts):
+        click.echo(
+            "部分账号无法用推导凭据打开；如需继续，配置 MOBILE_OFFICE_KEYS_FILE 覆盖。",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
 
 
 @cli.command("accounts")
