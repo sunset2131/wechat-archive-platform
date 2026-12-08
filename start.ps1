@@ -34,6 +34,19 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments, [string]$Failure
     if ($LASTEXITCODE -ne 0) { throw "$Failure ($LASTEXITCODE)" }
 }
 
+function Invoke-PythonScript([string]$Script, [string[]]$ScriptArguments) {
+    $encodedScript = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script))
+    $bootstrap = 'import base64,sys;exec(base64.b64decode(sys.argv[1]))'
+    Push-Location -LiteralPath $env:TEMP
+    try {
+        $output = @(& $python -c $bootstrap $encodedScript @ScriptArguments)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    [pscustomobject]@{ Output = $output; ExitCode = $exitCode }
+}
+
 function Assert-LocalDirectory([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($item -and (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
@@ -192,7 +205,7 @@ required_packages = (
     'wechat_cli',
     'wechat_mobile_office_archive',
 )
-project_root = Path.cwd().resolve()
+project_root = Path(sys.argv[2]).resolve()
 package_specs = {name: find_spec(name) for name in required_packages}
 packages_available = all(package_specs.values())
 for name in ('wechat_cli', 'wechat_mobile_office_archive'):
@@ -247,8 +260,9 @@ sys.exit(
     )
 )
 '@
-    $probeOutput = @(& $python -P -c $pythonProbe)
-    $probeExitCode = $LASTEXITCODE
+    $probeResult = Invoke-PythonScript $pythonProbe @($PSScriptRoot)
+    $probeOutput = @($probeResult.Output)
+    $probeExitCode = $probeResult.ExitCode
     if ($probeExitCode -ne 0) {
         if ($probeOutput -contains 'legacy-cli-installed') {
             Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
@@ -266,25 +280,40 @@ import sysconfig
 from pathlib import Path
 
 site_packages = Path(sysconfig.get_path('purelib')).resolve()
-stale_roots = {Path(value).resolve() for value in sys.argv[1:]}
+stale_roots = {Path(value).resolve() for value in sys.argv[2:]}
 
 def is_stale_path(value):
+    value = value.strip()
+    if not value or value.startswith('#') or value.startswith('import '):
+        return False
     try:
-        path = Path(value.strip().strip('"')).resolve()
+        path = Path(value.strip('"')).resolve()
     except (OSError, ValueError):
         return False
     return any(path == root or root in path.parents for root in stale_roots)
 
-easy_install = site_packages / 'easy-install.pth'
-if easy_install.is_file():
-    lines = easy_install.read_text(encoding='utf-8', errors='replace').splitlines()
-    kept = [line for line in lines if not is_stale_path(line)]
+locale_encoding = __import__('locale').getpreferredencoding(False)
+for path_file in site_packages.glob('*.pth'):
+    if path_file.name.lower() == 'distutils-precedence.pth':
+        continue
+    try:
+        lines = path_file.read_bytes().splitlines(keepends=True)
+    except OSError:
+        continue
+    kept = [
+        line
+        for line in lines
+        if not is_stale_path(line.decode(locale_encoding, errors='surrogateescape'))
+    ]
     if kept != lines:
-        easy_install.write_text('\n'.join(kept) + ('\n' if kept else ''), encoding='utf-8')
+        if kept:
+            path_file.write_bytes(b''.join(kept))
+        else:
+            path_file.unlink()
 
 for egg_link in site_packages.glob('*.egg-link'):
     try:
-        target = next((line for line in egg_link.read_text(encoding='utf-8', errors='replace').splitlines() if line.strip()), '')
+        target = next((line for line in egg_link.read_text(encoding=locale_encoding, errors='surrogateescape').splitlines() if line.strip()), '')
     except OSError:
         continue
     if target and is_stale_path(target):
@@ -292,7 +321,7 @@ for egg_link in site_packages.glob('*.egg-link'):
 
 def contains_stale_root(path):
     try:
-        text = path.read_text(encoding='utf-8', errors='replace').casefold()
+        text = path.read_text(encoding='utf-8', errors='surrogateescape').casefold()
     except OSError:
         return False
     for root in stale_roots:
@@ -313,12 +342,16 @@ for editable_pth in site_packages.glob('__editable__*.pth'):
             if finder.is_file() and contains_stale_root(finder):
                 finder.unlink()
 '@
-            Invoke-Checked $python (@('-P', '-c', $cleanupLegacyPaths) + $staleSources) '清理旧 Python 源码路径失败'
+            $cleanupResult = Invoke-PythonScript $cleanupLegacyPaths $staleSources
+            if ($cleanupResult.ExitCode -ne 0) {
+                throw "清理旧 Python 源码路径失败 ($($cleanupResult.ExitCode))"
+            }
         }
         Invoke-Checked $python @('-m', 'pip', 'install', '-e', '.[server,test]') '安装 Python 依赖失败'
 
-        $probeOutput = @(& $python -P -c $pythonProbe)
-        if ($LASTEXITCODE -ne 0) {
+        $probeResult = Invoke-PythonScript $pythonProbe @($PSScriptRoot)
+        $probeOutput = @($probeResult.Output)
+        if ($probeResult.ExitCode -ne 0) {
             throw "Python 环境安装后验证失败：$($probeOutput -join ' ')"
         }
     }
