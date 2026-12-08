@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    event,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -43,13 +44,33 @@ class TimestampMixin:
 
 class Account(TimestampMixin, Base):
     __tablename__ = "accounts"
+    __table_args__ = (
+        Index(
+            "ux_accounts_source_identity",
+            "source_type",
+            "source_identity",
+            unique=True,
+            postgresql_where=text("source_identity <> ''"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     wxid: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="wechat", server_default=text("'wechat'"), nullable=False)
+    source_identity: Mapped[str] = mapped_column(String(255), default="", server_default=text("''"), nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     db_dir: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_metadata_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+@event.listens_for(Account, "before_insert")
+@event.listens_for(Account, "before_update")
+def _ensure_account_identity(_mapper, _connection, account: Account) -> None:
+    if not account.source_type:
+        account.source_type = "wechat"
+    if not account.source_identity:
+        account.source_identity = f"wechat:{account.wxid}"
 
 
 class Contact(TimestampMixin, Base):
@@ -199,6 +220,14 @@ class Message(Base):
             name="fk_messages_conversation_account",
         ),
         Index("ix_messages_conv_time", "conversation_id", "create_time", "id"),
+        Index(
+            "ux_messages_source_message_id",
+            "account_id",
+            "conversation_id",
+            "source_message_id",
+            unique=True,
+            postgresql_where=text("source_message_id IS NOT NULL AND source_message_id <> ''"),
+        ),
         Index("ix_messages_account_server", "account_id", "server_id"),
         Index(
             "ix_messages_source_lookup",
@@ -244,6 +273,7 @@ class Message(Base):
     source_table: Mapped[str] = mapped_column(String(64), nullable=False)
     source_generation: Mapped[str | None] = mapped_column(String(128))
     local_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source_message_id: Mapped[str | None] = mapped_column(String(255))
     local_type: Mapped[int] = mapped_column(BigInteger, nullable=False)
     base_type: Mapped[int] = mapped_column(Integer, nullable=False)
     sub_type: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -517,6 +547,7 @@ class SyncCursor(Base):
     source_db: Mapped[str] = mapped_column(String(128), nullable=False)
     source_table: Mapped[str] = mapped_column(String(64), nullable=False)
     last_local_id: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    last_source_message_id: Mapped[str | None] = mapped_column(String(255))
     last_create_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_generation: Mapped[str | None] = mapped_column(String(128))
     table_generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

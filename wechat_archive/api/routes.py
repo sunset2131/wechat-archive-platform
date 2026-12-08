@@ -53,6 +53,8 @@ from ..services.channel_db import (
     pause_channel_db_access,
     rotate_channel_db,
 )
+from ..services.accounts import sync_mobile_office_account_rows
+from ..services.mobile_office_accounts import sync_mobile_office_groups
 from ..services.message_visibility import (
     channel_message_condition,
     prepare_regex_query,
@@ -123,6 +125,16 @@ def _messages_with_media(db: Session, messages: list[Message], channel_id: int) 
         payload["media"] = entries
         results.append(payload)
     return results
+
+
+def _require_wechat_media_source(db: Session, channel_id: int) -> None:
+    source_type = db.scalar(
+        select(Account.source_type)
+        .join(Channel, Channel.account_id == Account.id)
+        .where(Channel.id == channel_id)
+    )
+    if source_type == "mobile_office":
+        raise HTTPException(status_code=409, detail="media operations are unavailable for Mobile Office sources")
 
 
 def _backfill_out(job: MediaBackfill) -> MediaBackfillOut:
@@ -376,8 +388,15 @@ def dashboard(db: Session = Depends(get_db), _=Depends(current_admin)):
 
 @router.get("/accounts")
 def accounts(db: Session = Depends(get_db), _=Depends(current_admin)):
+    sync_mobile_office_account_rows(db)
+    db.commit()
     return [
-        {"id": item.id, "wxid": item.wxid, "display_name": item.display_name}
+        {
+            "id": item.id,
+            "wxid": item.wxid,
+            "display_name": item.display_name,
+            "source_type": item.source_type,
+        }
         for item in db.scalars(select(Account))
     ]
 
@@ -391,6 +410,17 @@ def sync_account_metadata(
     account = db.get(Account, account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="account not found")
+    if account.source_type == "mobile_office":
+        try:
+            result = sync_mobile_office_groups(db, account)
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=f"Mobile Office metadata sync failed: {type(exc).__name__}",
+            ) from None
+        return result
     paths = next(
         (item for item in discover_account_paths() if item.wxid == account.wxid),
         None,
@@ -831,6 +861,7 @@ def channel_media(
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
+    _require_wechat_media_source(db, channel_id)
     prepare_regex_query(db, channel_id=channel_id)
     row = db.execute(
         select(MediaAsset)
@@ -870,6 +901,7 @@ def get_media_backfill(
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
+    _require_wechat_media_source(db, channel_id)
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
     job = db.scalar(
@@ -891,6 +923,7 @@ def start_media_backfill(
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    _require_wechat_media_source(db, channel_id)
     db.execute(
         text(
             "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
@@ -934,6 +967,7 @@ def start_media_backfill(
 
 
 def _set_backfill_state(channel_id: int, state: str, db: Session) -> MediaBackfillOut:
+    _require_wechat_media_source(db, channel_id)
     if state == "pending":
         db.execute(
             text(
@@ -1006,6 +1040,7 @@ def resume_media_backfill(
 def _warmup_plan_out(
     db: Session, channel_id: int, *, include_groups: bool = True
 ) -> MediaWarmupPlanOut:
+    _require_wechat_media_source(db, channel_id)
     from ..media_warmup.plan import build_plan
 
     if include_groups:
@@ -1066,6 +1101,7 @@ def get_media_warmup(
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    _require_wechat_media_source(db, channel_id)
     return _warmup_plan_out(db, channel_id, include_groups=include_groups)
 
 
@@ -1078,6 +1114,7 @@ def start_media_warmup(
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
+    _require_wechat_media_source(db, channel_id)
     db.execute(
         text(
             "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
@@ -1120,6 +1157,7 @@ def stop_media_warmup(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
+    _require_wechat_media_source(db, channel_id)
     job = db.scalar(
         select(MediaWarmupJob)
         .where(

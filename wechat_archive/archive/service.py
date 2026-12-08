@@ -328,9 +328,19 @@ def record_source_shards(db: Session, account_id: int, sources: SourceSnapshots)
 
 
 def ensure_account(db: Session, paths: AccountPaths) -> Account:
-    account = db.scalar(select(Account).where(Account.wxid == paths.wxid))
+    account = db.scalar(
+        select(Account).where(
+            Account.source_type == "wechat",
+            Account.source_identity == f"wechat:{paths.wxid}",
+        )
+    )
     if account is None:
-        account = Account(wxid=paths.wxid, display_name=paths.wxid)
+        account = Account(
+            wxid=paths.wxid,
+            source_type="wechat",
+            source_identity=f"wechat:{paths.wxid}",
+            display_name=paths.wxid,
+        )
         db.add(account)
         db.flush()
     account.db_dir = str(paths.db_dir)

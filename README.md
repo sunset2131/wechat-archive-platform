@@ -1,6 +1,6 @@
 # 微信聊天归档平台（WeChat Archive & CLI）
 
-在 `wechat-cli` 基础上构建的单机微信聊天归档平台与本地命令行工具。微信客户端、PostgreSQL、FastAPI 服务、后台采集 Worker 与 Web 管理面板运行在同一台 Windows 主机上；其他设备或脚本可通过浏览器、通道只读 HTTP API 或 PostgreSQL 只读视图读取已归档内容。
+在 `wechat-cli` 基础上构建的单机聊天归档平台与本地命令行工具。微信和移动办公客户端、PostgreSQL、FastAPI 服务、后台采集 Worker 与 Web 管理面板运行在同一台 Windows 主机上；其他设备或脚本可通过浏览器、通道只读 HTTP API 或 PostgreSQL 只读视图读取已归档内容。
 
 > 后台 Worker 按已启用通道的白名单与排程采集。管理员也可在暂停排程时手动触发「立即抓取」。聊天数据与密钥在本机处理。请妥善保管 `.env` 与 `~/.wechat-cli/` 中的密钥文件。
 
@@ -33,10 +33,16 @@
   - 单通道自动创建隔离的 PostgreSQL 只读角色与 `channel_<id>` Schema 视图（`v_sources` / `v_messages` / `v_message_media`）；另提供实例级只读角色 SQL 脚本。
   - 管理级全局只读接口 `/api/v1/reader`（`Authorization: Bearer`），令牌可在「系统设置」创建与撤销。
 - **异常邮件通知与快照策略**：支持配置 SMTP 失败告警（连续失败阈值、冷却时间、失败/部分成功触发；未配置 SMTP 时记录 `skipped` 事件，邮件仅含状态与错误摘要，不含聊天正文），并可在设置页切换是否接受复制快照。
+- **微信与移动办公双来源**：通道按所选账号来源采集。移动办公通过只读 SQLCipher 数据库读取群聊文本，表重建时使用消息外部 ID 幂等对账。移动办公媒体暂显示类型占位，不执行微信媒体回填和客户端补采。
 
 ### 本地命令行（`wechat-cli`）
 
 - 面向本机终端或脚本直接读取加密微信数据库，默认输出 JSON（支持 `--format text`），提供会话列表、聊天记录（含 `history --media` 图片解码）、关键词搜索、联系人、群成员、未读/增量消息、收藏、统计，以及 Markdown/TXT/HTML 导出与多账号批量导出。
+
+### 本地命令行（`mobile-office-cli`）
+
+- 通过 `.env` 或环境变量设置 `MOBILE_OFFICE_DATA_DIR`、`MOBILE_OFFICE_SQLCIPHER_DLL` 和 `MOBILE_OFFICE_KEYS_FILE`。DLL 由部署环境提供。凭据文件为本机私有 UTF-8 JSON 对象，键为 `accounts` 返回的不透明账号 ID，值为该账号经授权取得的 SQLCipher 凭据。CLI 与平台使用同一 `ARCHIVE_SECRET_KEY` 生成账号 ID。
+- `mobile-office-cli accounts` 列出不透明账号 ID；`mobile-office-cli sessions --account <ACCOUNT_ID>` 列出群；`mobile-office-cli history --account <ACCOUNT_ID> --group <GROUP_ID> --after-local-id 0 --limit 100` 读取一页消息。读取仅使用 SQLCipher 只读句柄。
 
 ---
 

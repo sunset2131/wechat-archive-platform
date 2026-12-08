@@ -38,6 +38,7 @@ windows-warmup = [
 [project.scripts]
 wechat-cli = "wechat_cli.main:cli"
 wechat-archive = "wechat_archive.__main__:main"
+mobile-office-cli = "wechat_archive.mobile_office.cli:cli"
 
 [tool.setuptools.packages.find]
 where = ["."]

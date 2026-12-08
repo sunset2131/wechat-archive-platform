@@ -73,7 +73,7 @@ class RawMessage:
     local_id: int
     server_id: int | None
     local_type: int
-    create_time: int
+    create_time: int | float
     real_sender_id: int
     sender_username: str
     sender_display_name: str
@@ -91,6 +91,7 @@ class RawMessage:
     base_type: int = 0
     sub_type: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
+    source_message_id: str | None = None
 
 
 def find_archive_msg_db_keys(all_keys: dict[str, object]) -> list[str]:

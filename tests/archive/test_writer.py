@@ -40,6 +40,7 @@ def _raw(
     source_table="Msg_0",
     generation="gen-1",
     content="hello",
+    source_message_id=None,
     create_time=1700000000,
     sender="other",
 ):
@@ -63,6 +64,7 @@ def _raw(
         source_meta_encoding="text",
         content_json={},
         content_hash=hashlib.sha256(content.encode()).hexdigest(),
+        source_message_id=source_message_id,
     )
 
 
@@ -89,6 +91,75 @@ def test_insert_is_idempotent_and_sources_merge(db):
         .where(MessageSource.account_id == account_id)
     )
     assert sources == 2
+
+
+def test_mobile_office_external_identity_survives_table_generation_rebuild(db):
+    account_id, conversation_id = _account_conversation(db)
+    first = upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(server_id=None, source_message_id="mobile-id", generation="mobile-office:0"),
+    )
+    replay = upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(server_id=None, source_message_id="mobile-id", generation="mobile-office:1"),
+    )
+
+    assert first.status == "inserted"
+    assert replay.status == "existing"
+    assert replay.message_id == first.message_id
+    assert db.scalar(
+        select(func.count()).select_from(Message).where(Message.account_id == account_id)
+    ) == 1
+
+
+def test_mobile_office_external_identity_conflicting_content_is_rejected(db):
+    account_id, conversation_id = _account_conversation(db)
+    upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(server_id=None, source_message_id="mobile-id", generation="mobile-office:0"),
+    )
+    conflict = upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(server_id=None, source_message_id="mobile-id", generation="mobile-office:1", content="changed"),
+    )
+
+    assert conflict.status == "conflict"
+
+
+def test_mobile_office_reused_row_number_with_new_external_id_is_rejected(db):
+    account_id, conversation_id = _account_conversation(db)
+    original = upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(
+            server_id=None,
+            source_message_id="original-id",
+            generation="mobile-office:0",
+        ),
+    )
+    conflict = upsert_message(
+        db,
+        account_id,
+        conversation_id,
+        _raw(
+            server_id=None,
+            source_message_id="replacement-id",
+            generation="mobile-office:0",
+            content="replacement",
+        ),
+    )
+
+    assert conflict.status == "conflict"
+    assert conflict.message_id == original.message_id
 
 
 def test_batch_writes_and_replays_with_bounded_database_calls(db):

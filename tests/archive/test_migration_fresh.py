@@ -14,7 +14,7 @@ from wechat_archive.config import BASE_DIR, get_settings
 from wechat_archive.services.channel_db import _role_name
 
 FRESH_PREFIX = "wechat_message_test_fresh_"
-HEAD = "e83b4a29c610"
+HEAD = "f82a1e8b7301"
 EXPECTED_TABLES = {
     "accounts",
     "admin_users",
@@ -115,9 +115,25 @@ def test_fresh_database_upgrade_is_repeatable(fresh_db):
                 "WHERE table_schema = 'public' AND table_name = 'media_warmup_jobs'"
             )
         }
+        account_columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'accounts'"
+            )
+        }
+        message_columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'messages'"
+            )
+        }
     assert version == HEAD
     assert tables == EXPECTED_TABLES
     assert "last_scan_at" in warmup_columns
+    assert {"source_type", "source_identity"} <= account_columns
+    assert "source_message_id" in message_columns
 
 
 def test_duplicate_and_identity_constraints(fresh_db):

@@ -21,6 +21,7 @@ from ..archive.service import (
     snapshot_sources,
     sync_account_metadata,
 )
+from ..archive.mobile_office import collect_mobile_office_conversation
 from ..collector.snapshot import Snapshotter
 from ..config import get_settings
 from ..db.models import (
@@ -281,6 +282,49 @@ def _collect_account(
         by_run[member.guard.run_id] += 1
         conversations[conversation.id] = conversation
     db.commit()
+
+    if account.source_type == "mobile_office":
+        for conversation_id, conversation in conversations.items():
+            if stopping is not None and stopping.is_set():
+                raise LeaseLost("工作进程正在关闭")
+            guard = _ConversationGuard(subscriptions[conversation_id])
+            context = {"conversation_id": conversation_id}
+            if not _log_group(db, guard, "INFO", f"开始采集移动办公群 {conversation_id}", context):
+                continue
+            try:
+                with advisory_session(collection_lock_key(account.id)) as writer_db:
+                    item = collect_mobile_office_conversation(
+                        writer_db,
+                        account,
+                        conversation,
+                        max_messages=get_settings().max_messages_per_run,
+                        guard=guard,
+                    )
+            except LeaseLost:
+                continue
+            except Exception as exc:
+                logger.error(
+                    "移动办公群 %s 采集失败，异常类型：%s",
+                    conversation_id,
+                    type(exc).__name__,
+                )
+                message = f"移动办公群 {conversation_id} 采集失败：{type(exc).__name__}"
+                for member, run in list(guard.live_runs(db)):
+                    member.stats.errors.append(message)
+                    _log(db, run, "ERROR", message, context)
+                db.commit()
+                continue
+            for member, run in list(guard.live_runs(db)):
+                _merge(member.stats, item)
+                _log(
+                    db,
+                    run,
+                    "INFO",
+                    f"移动办公群采集完成：扫描 {item.seen} 条，新增 {item.inserted} 条",
+                    {**context, "seen": item.seen, "inserted": item.inserted, "errors": len(item.errors)},
+                )
+            db.commit()
+        return
 
     sources, errors = _prepare_account(db, group, account, snapshotter)
     names = {

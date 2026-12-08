@@ -30,7 +30,7 @@ def advance_cursor(
     source_db: str,
     source_table: str,
     last_local_id: int,
-    last_create_time: int | None,
+    last_create_time: int | float | None,
     source_generation: str | None,
     table_generation: int,
     table_fingerprint: str | None,
@@ -38,6 +38,7 @@ def advance_cursor(
     old_range_count: int | None = None,
     full_reconcile_completed: bool = False,
     reconcile_local_id: int | None = None,
+    last_source_message_id: str | None = None,
 ) -> SyncCursor:
     cursor = get_cursor(db, account_id, source_db, source_table)
     if cursor is None:
@@ -47,6 +48,7 @@ def advance_cursor(
             source_db=source_db,
             source_table=source_table,
             last_local_id=last_local_id,
+            last_source_message_id=last_source_message_id,
             last_create_time=(
                 datetime.fromtimestamp(last_create_time, tz=timezone.utc)
                 if last_create_time
@@ -67,6 +69,8 @@ def advance_cursor(
     else:
         cursor.conversation_id = conversation_id
         cursor.last_local_id = last_local_id
+        if last_source_message_id is not None:
+            cursor.last_source_message_id = last_source_message_id
         if last_create_time is not None:
             cursor.last_create_time = datetime.fromtimestamp(
                 last_create_time, tz=timezone.utc

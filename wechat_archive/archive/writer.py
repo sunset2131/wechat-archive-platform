@@ -31,7 +31,7 @@ def _positive_server_id(value: int | None) -> int | None:
     return value
 
 
-def _as_datetime(epoch: int) -> datetime:
+def _as_datetime(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
@@ -75,6 +75,20 @@ def _find_by_source(db: Session, account_id: int, raw: RawMessage) -> Message | 
     )
 
 
+def _find_by_external_id(
+    db: Session, account_id: int, conversation_id: int, raw: RawMessage
+) -> Message | None:
+    if not raw.source_message_id:
+        return None
+    return db.scalar(
+        select(Message).where(
+            Message.account_id == account_id,
+            Message.conversation_id == conversation_id,
+            Message.source_message_id == raw.source_message_id,
+        )
+    )
+
+
 def _apply_content_fields(message: Message, raw: RawMessage) -> None:
     message.local_type = raw.local_type
     message.base_type = raw.base_type
@@ -89,6 +103,8 @@ def _apply_content_fields(message: Message, raw: RawMessage) -> None:
     message.content_text = raw.content_text
     message.content_json = raw.content_json
     message.content_hash = raw.content_hash
+    if raw.source_message_id is not None:
+        message.source_message_id = raw.source_message_id
     message.edited_at = datetime.now(timezone.utc)
 
 
@@ -175,6 +191,7 @@ def _new_message(account_id: int, conversation_id: int, raw: RawMessage) -> Mess
         content_text=raw.content_text,
         content_json=raw.content_json,
         content_hash=raw.content_hash,
+        source_message_id=raw.source_message_id,
     )
 
 
@@ -229,6 +246,16 @@ def upsert_message(
     server_id = _positive_server_id(raw.server_id)
     server_row = _find_by_server(db, account_id, conversation_id, server_id)
     source_row = _find_by_source(db, account_id, raw)
+    external_row = _find_by_external_id(db, account_id, conversation_id, raw)
+
+    if external_row is not None:
+        if source_row is not None and source_row.id != external_row.id:
+            return WriteResult("conflict", source_row.id)
+        if not _same_content(external_row, raw):
+            return WriteResult("conflict", external_row.id)
+        _upsert_raw(db, external_row.id, raw)
+        _ensure_source(db, external_row.id, account_id, raw)
+        return WriteResult("existing", external_row.id)
 
     if server_row is not None and source_row is not None and server_row.id != source_row.id:
         if source_row.server_id is not None and int(source_row.server_id) > 0:
@@ -241,12 +268,24 @@ def upsert_message(
     if server_row is not None:
         if source_row is not None and source_row.id != server_row.id:
             return WriteResult("conflict", source_row.id)
+        if (
+            raw.source_message_id
+            and server_row.source_message_id
+            and server_row.source_message_id != raw.source_message_id
+        ):
+            return WriteResult("conflict", server_row.id)
         updated = _update_if_changed(server_row, raw)
         _upsert_raw(db, server_row.id, raw)
         _ensure_source(db, server_row.id, account_id, raw)
         return WriteResult("updated" if updated else "existing", server_row.id, updated)
 
     if source_row is not None:
+        if (
+            raw.source_message_id
+            and source_row.source_message_id
+            and source_row.source_message_id != raw.source_message_id
+        ):
+            return WriteResult("conflict", source_row.id)
         source_server_id = _positive_server_id(
             int(source_row.server_id) if source_row.server_id is not None else None
         )
@@ -301,6 +340,10 @@ def upsert_messages(
         and aliases[raw.local_id][0].conversation_id == conversation_id
         and _same_content(aliases[raw.local_id][0], raw)
         and (
+            not raw.source_message_id
+            or aliases[raw.local_id][0].source_message_id == raw.source_message_id
+        )
+        and (
             _positive_server_id(raw.server_id) is None
             or aliases[raw.local_id][0].server_id == raw.server_id
         )
@@ -308,7 +351,12 @@ def upsert_messages(
     ):
         return [WriteResult("existing", aliases[raw.local_id][0].id) for raw in batch]
 
-    if not aliases and len(server_ids) == len(set(server_ids)) and generation:
+    if (
+        not aliases
+        and len(server_ids) == len(set(server_ids))
+        and generation
+        and not any(raw.source_message_id for raw in batch)
+    ):
         collision = db.scalar(
             select(Message.id)
             .where(

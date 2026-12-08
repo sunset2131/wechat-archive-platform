@@ -92,6 +92,18 @@ class Settings(BaseSettings):
         default_factory=lambda: Path.home() / ".wechat-cli",
         validation_alias="WECHAT_CLI_HOME",
     )
+    mobile_office_data_dir: Path = Field(
+        default=Path(r"D:\System\Documents\yidongbangong"),
+        validation_alias="MOBILE_OFFICE_DATA_DIR",
+    )
+    mobile_office_sqlcipher_dll: Path | None = Field(
+        default=None,
+        validation_alias="MOBILE_OFFICE_SQLCIPHER_DLL",
+        repr=False,
+    )
+    mobile_office_keys_file: Path | None = Field(
+        default=None, validation_alias="MOBILE_OFFICE_KEYS_FILE", repr=False,
+    )
     log_dir: Path = Field(
         default_factory=lambda: BASE_DIR / "logs",
         validation_alias="ARCHIVE_LOG_DIR",
@@ -175,9 +187,22 @@ class Settings(BaseSettings):
             return candidate
         raise ValueError("ARCHIVE_CHANNEL_PUBLIC_HOST must be a bare host name or IP")
 
-    @field_validator("wechat_cli_home", "log_dir", mode="before")
+    @field_validator(
+        "wechat_cli_home", "log_dir", "mobile_office_data_dir",
+        "mobile_office_sqlcipher_dll", "mobile_office_keys_file", mode="before",
+    )
     @classmethod
-    def _expand_path(cls, value: str | os.PathLike[str], info: ValidationInfo) -> Path:
+    def _expand_path(
+        cls, value: str | os.PathLike[str] | None, info: ValidationInfo
+    ) -> Path | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            if info.field_name in {"mobile_office_sqlcipher_dll", "mobile_office_keys_file"}:
+                return None
+            if info.field_name == "mobile_office_data_dir":
+                return Path(r"D:\System\Documents\yidongbangong")
+            if info.field_name == "wechat_cli_home":
+                return Path.home() / ".wechat-cli"
+            return Path.cwd()
         if info.field_name == "wechat_cli_home" and (
             not str(value).strip() or str(value) == r"C:\Users\<you>\.wechat-cli"
         ):
@@ -197,6 +222,19 @@ class Settings(BaseSettings):
             raise ValueError("invalid channel port range")
         if self.channel_port_start <= self.port <= self.channel_port_end:
             raise ValueError("ARCHIVE_PORT must not be inside the channel port range")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_mobile_office_paths(self) -> "Settings":
+        if self.mobile_office_data_dir.exists() and not self.mobile_office_data_dir.is_dir():
+            raise ValueError("MOBILE_OFFICE_DATA_DIR must point to a directory")
+        if self.mobile_office_sqlcipher_dll is not None and self.mobile_office_sqlcipher_dll.exists():
+            if not self.mobile_office_sqlcipher_dll.is_file():
+                raise ValueError("MOBILE_OFFICE_SQLCIPHER_DLL must point to a file")
+            from .mobile_office.reader import is_x64_pe_dll
+
+            if not is_x64_pe_dll(self.mobile_office_sqlcipher_dll):
+                raise ValueError("MOBILE_OFFICE_SQLCIPHER_DLL must be a 64-bit Windows DLL")
         return self
 
     @property

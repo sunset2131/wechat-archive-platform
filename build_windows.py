@@ -21,15 +21,17 @@ print("=" * 60)
 print("  wechat-cli Windows exe 打包")
 print("=" * 60)
 
-# 1. 清理旧文件
-print("\n[1/4] 清理旧构建文件...")
-for d in ["build", "dist", "__pycache__"]:
-    if os.path.exists(d):
-        shutil.rmtree(d)
-        print(f"  删除: {d}")
+# 1. Use isolated output directories so existing build/dist artifacts are preserved.
+print("\n[1/5] 使用独立构建目录...")
+wechat_build = os.path.join("build", "wechat-cli")
+wechat_dist = os.path.join("dist", "wechat-cli")
+mobile_build = os.path.join("build", "mobile-office-cli")
+mobile_dist = os.path.join("dist", "mobile-office-cli")
+for directory in (wechat_build, wechat_dist, mobile_build, mobile_dist):
+    os.makedirs(directory, exist_ok=True)
 
 # 2. 确保 PyInstaller 已安装
-print("\n[2/4] 检查 PyInstaller...")
+print("\n[2/5] 检查 PyInstaller...")
 try:
     import PyInstaller
     print("  PyInstaller 已安装")
@@ -38,13 +40,14 @@ except ImportError:
     subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller"], check=True)
 
 # 3. 创建 spec 文件（更好的控制）
-print("\n[3/4] 创建 spec 文件...")
+print("\n[3/5] 创建 spec 文件...")
+entry_path = os.path.join(script_dir, "entry.py")
 spec_content = '''# -*- mode: python ; coding: utf-8 -*-
 
 block_cipher = None
 
 a = Analysis(
-    ['entry.py'],
+    [__ENTRY_PATH__],
     pathex=[],
     binaries=[],
     datas=[],
@@ -119,20 +122,23 @@ exe = EXE(
     entitlements_file=None,
 )
 '''
+spec_content = spec_content.replace("__ENTRY_PATH__", repr(entry_path))
 
-with open("wechat-cli.spec", "w", encoding="utf-8") as f:
+wechat_spec = os.path.join(wechat_build, "wechat-cli.spec")
+with open(wechat_spec, "w", encoding="utf-8") as f:
     f.write(spec_content)
-print("  创建: wechat-cli.spec")
+print(f"  创建: {wechat_spec}")
 
 # 4. 运行 PyInstaller
-print("\n[4/4] 运行 PyInstaller...")
+print("\n[4/5] 构建 wechat-cli...")
 result = subprocess.run(
-    [sys.executable, "-m", "PyInstaller", "--clean", "wechat-cli.spec"],
+    [sys.executable, "-m", "PyInstaller", "--clean", "--distpath", wechat_dist,
+     "--workpath", wechat_build, wechat_spec],
     check=False
 )
 
 if result.returncode == 0:
-    exe_path = os.path.join("dist", "wechat-cli.exe")
+    exe_path = os.path.join(wechat_dist, "wechat-cli.exe")
     if os.path.exists(exe_path):
         size_mb = os.path.getsize(exe_path) / 1024 / 1024
         
@@ -143,12 +149,43 @@ if result.returncode == 0:
             shutil.copy2(exe_path, dest_path)
             print(f"\n  已复制到: {dest_path}")
         
+        mobile_result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "PyInstaller",
+                "--clean",
+                "--onefile",
+                "--name",
+                "mobile-office-cli",
+                "--distpath",
+                mobile_dist,
+                "--workpath",
+                mobile_build,
+                "--specpath",
+                mobile_build,
+                "entry_mobile_office.py",
+            ],
+            check=False,
+        )
+        if mobile_result.returncode != 0:
+            print("\n[!] mobile-office-cli PyInstaller 失败")
+            sys.exit(1)
+        mobile_exe_path = os.path.join(mobile_dist, "mobile-office-cli.exe")
+        if os.path.exists(dist_dir):
+            shutil.copy2(
+                mobile_exe_path,
+                os.path.join(dist_dir, "mobile-office-cli.exe"),
+            )
+            print(f"  已复制到: {os.path.join(dist_dir, 'mobile-office-cli.exe')}")
+
         print("\n" + "=" * 60)
-        print("  打包成功!")
+        print("  两个 CLI 打包成功!")
         print("=" * 60)
-        print(f"\n  构建: {os.path.abspath(exe_path)}")
+        print(f"\n  WeChat 构建: {os.path.abspath(exe_path)}")
+        print(f"  Mobile Office 构建: {os.path.abspath(mobile_exe_path)}")
         print(f"  分发: {os.path.abspath(os.path.join(dist_dir, 'wechat-cli.exe'))}")
-        print(f"  大小: {size_mb:.1f} MB")
+        print(f"  WeChat 大小: {size_mb:.1f} MB")
         print("\n使用方法:")
         print("  cd wechat-cli-dist")
         print("  wechat-cli.exe init          # 初始化")
