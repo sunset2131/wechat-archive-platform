@@ -101,9 +101,39 @@ describe("schedule states", () => {
   it("keeps absolute values for last-run displays", () => {
     expect(scheduleLast(null, "Asia/Shanghai", now).absolute).toBe("—");
     expect(scheduleLast("2026-12-06T09:49:00Z", "Asia/Shanghai", now)).toEqual({
-      absolute: "2026-12-06 17:49 UTC+08:00",
+      absolute: "2026-12-06 17:49",
       relative: "11 分钟前",
     });
+  });
+
+  it("hides the +08:00 suffix for Beijing time but keeps other offsets", () => {
+    expect(
+      scheduleNext("2026-12-06T10:30:00Z", {
+        enabled: true,
+        timeZone: "Asia/Shanghai",
+        now,
+      }).absolute,
+    ).toBe("2026-12-06 18:30");
+    expect(
+      scheduleNext("2026-12-06T10:30:00Z", {
+        enabled: true,
+        timeZone: "America/New_York",
+        now,
+      }).absolute,
+    ).toBe("2026-12-06 05:30 UTC-05:00");
+    expect(
+      scheduleNext("2026-12-06T10:30:00Z", {
+        enabled: true,
+        timeZone: "UTC",
+        now,
+      }).absolute,
+    ).toBe("2026-12-06 10:30 UTC+00:00");
+    expect(scheduleLast("2026-12-06T09:00:00Z", "Asia/Shanghai", now).absolute).toBe(
+      "2026-12-06 17:00",
+    );
+    expect(scheduleLast("2026-12-06T09:00:00Z", "Asia/Tokyo", now).absolute).toBe(
+      "2026-12-06 18:00 UTC+09:00",
+    );
   });
 
   it("labels queued runs and their queue time separately", () => {

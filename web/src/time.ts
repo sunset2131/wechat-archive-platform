@@ -7,6 +7,7 @@
  */
 
 export const DEFAULT_TIME_ZONE = "Asia/Shanghai";
+export const DEFAULT_OFFSET = "UTC+08:00";
 export const RELATIVE_WINDOW_MS = 60 * 60 * 1000;
 
 const safeZones = new Map<string, string>();
@@ -74,6 +75,8 @@ export interface AbsoluteOptions {
   timeZone?: string | null;
   seconds?: boolean;
   withZone?: boolean;
+  /** Beijing time is the default deployment zone; hide its +08:00 suffix. */
+  hideDefaultOffset?: boolean;
 }
 
 /** `2026-12-06 10:42` (default) or `2026-12-06 10:42:17`. */
@@ -89,7 +92,10 @@ export function formatAbsolute(
     parts,
     "hour",
   )}:${part(parts, "minute")}${options.seconds ? `:${part(parts, "second")}` : ""}`;
-  return options.withZone === false ? text : `${text} ${zoneLabel(date, timeZone)}`;
+  if (options.withZone === false) return text;
+  const zone = zoneLabel(date, timeZone);
+  if (options.hideDefaultOffset && zone === DEFAULT_OFFSET) return text;
+  return `${text} ${zone}`;
 }
 
 export function formatClock(
@@ -175,7 +181,7 @@ export function scheduleNext(
   if (!nextRunAt) {
     return { absolute: "—", relative: null, status: "unscheduled", label: "未排程" };
   }
-  const absolute = formatAbsolute(nextRunAt, { timeZone });
+  const absolute = formatAbsolute(nextRunAt, { timeZone, hideDefaultOffset: true });
   const target = parse(nextRunAt);
   if (target && target.getTime() <= now) {
     return { absolute, relative: null, status: "due", label: "已到期" };
@@ -194,7 +200,7 @@ export function scheduleLast(
   now: number = Date.now(),
 ): { absolute: string; relative: string | null } {
   return {
-    absolute: formatAbsolute(lastRunAt, { timeZone }),
+    absolute: formatAbsolute(lastRunAt, { timeZone, hideDefaultOffset: true }),
     relative: relativeHint(lastRunAt, now, timeZone),
   };
 }
