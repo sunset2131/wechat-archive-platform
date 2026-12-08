@@ -282,7 +282,7 @@ $groupId = '<GROUP_ID>'
 | `.\start.ps1 -SkipFrontendBuild` | 直接复用 `web\dist`，升级数据库并后台启动 |
 | `.\start.ps1 -Restart` | 停止后台服务，复用 `web\dist` 并后台启动 |
 | `.\start.ps1 -RebuildFrontend` | 先在临时目录构建前端，成功后停止旧服务并后台启动新版 |
-| `.\start.ps1 -Stop` | 停止由当前安装目录启动的后台服务和采集 Worker |
+| `.\start.ps1 -Stop` | 停止当前目录及相邻旧项目目录中由脚本管理的后台服务和 Worker |
 | `.\start.ps1 -Status` | 查看后台服务状态和日志位置 |
 | `.\start.ps1 -PrepareOnly` | 只准备依赖、构建前端和升级数据库 |
 
@@ -920,7 +920,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 4. 运行 `.\start.ps1 -RebuildFrontend` 后台启动新版。只改 `.env` 时用 `.\start.ps1 -Restart` 即可。
 
-首次切换到 `wechat-mobile-office-archive` 目录时，先在旧目录运行 `.\start.ps1 -Stop`，再复制或克隆新版本并保留原来的 `.env`。新的 `.venv311` 会在新目录重新创建。PostgreSQL 数据库、通道账号、归档消息以及 `ARCHIVE_MEDIA_DIR` 指向的媒体文件都沿用原位置，升级只会按 Alembic 迁移补齐数据库结构，不需要搬迁已有数据。微信和移动办公 CLI 的用户配置仍保存在 `~/.wechat-cli`。旧目录中的后台服务状态文件可以由新启动脚本识别，迁移前已停止的实例不需要额外处理。
+首次切换到 `wechat-mobile-office-archive` 目录时，先在旧目录运行 `.\start.ps1 -Stop`，再复制或克隆新版本并保留原来的 `.env`。新的 `.venv311` 会在新目录重新创建。PostgreSQL 数据库、通道账号、归档消息以及 `ARCHIVE_MEDIA_DIR` 指向的媒体文件都沿用原位置，升级只会按 Alembic 迁移补齐数据库结构，不需要搬迁已有数据。微信和移动办公 CLI 的用户配置仍保存在 `~/.wechat-cli`。脚本会检查相邻的旧 `wechat-cli` 项目状态，并读取服务进程记录的原控制目录。原控制目录仍在时会先请求优雅停止，45 秒无响应会结束该服务进程树；目录随项目移动后已不存在时，会立即结束对应进程树。复制来的虚拟环境如果仍绑定旧源码路径，首次启动时会在当前目录重新安装平台包。
 
 日常运维：
 
