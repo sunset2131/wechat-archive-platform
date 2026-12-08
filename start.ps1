@@ -84,6 +84,7 @@ function Get-ManagedProcesses {
                 $controlRuntimeExists = Test-Path -LiteralPath $controlRuntime -PathType Container
                 $managedProcesses += [pscustomobject]@{
                     Process = $process
+                    Started = [string]$state.started
                     StateFile = $candidateStateFile
                     ReadyFile = Join-Path $controlRuntime 'ready'
                     StopFile = Join-Path $controlRuntime 'stop'
@@ -104,11 +105,17 @@ function Stop-ManagedService($ManagedService) {
     $process = $ManagedService.Process
 
     function Stop-ManagedProcessTree {
+        $process.Refresh()
+        if ($process.HasExited) { return }
+        $actualStarted = $process.StartTime.ToUniversalTime().Ticks.ToString()
+        if ($actualStarted -ne $ManagedService.Started) {
+            throw "PID $($process.Id) 已被其他进程复用，拒绝结束不匹配的进程。"
+        }
         try {
             Invoke-Checked 'taskkill.exe' @('/PID', $process.Id.ToString(), '/T', '/F') '结束托管服务进程树失败'
         } catch {
             $process.Refresh()
-            if (-not $process.HasExited) { throw }
+            if (-not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks.ToString() -eq $ManagedService.Started) { throw }
         }
         $process.Refresh()
         if (-not $process.WaitForExit(10000)) {
@@ -116,15 +123,24 @@ function Stop-ManagedService($ManagedService) {
         }
     }
 
-    if ($ManagedService.ControlRuntimeExists) {
-        [IO.File]::WriteAllText($ManagedService.StopFile, '')
+    $stopSignalSent = $false
+    if ($ManagedService.ControlRuntimeExists -and (Test-Path -LiteralPath (Split-Path -Parent $ManagedService.StopFile) -PathType Container)) {
+        try {
+            [IO.File]::WriteAllText($ManagedService.StopFile, '')
+            $stopSignalSent = $true
+        } catch {
+            Write-Warning "无法写入 PID $($process.Id) 的停止信号，将结束该服务进程树：$($_.Exception.Message)"
+        }
+    }
+
+    if ($stopSignalSent) {
         Write-Host "正在停止 $($ManagedService.Label) Web 和采集 Worker（PID $($process.Id)）…"
         if (-not $process.WaitForExit(45000)) {
             Write-Warning "服务 PID $($process.Id) 未在 45 秒内响应停止信号，正在强制结束其进程树。"
             Stop-ManagedProcessTree
         }
     } else {
-        Write-Host "原控制目录已不存在，正在结束无法收到停止信号的服务进程（PID $($process.Id)）…"
+        Write-Host "无法通过原控制目录发送停止信号，正在结束服务进程树（PID $($process.Id)）…"
         Stop-ManagedProcessTree
     }
     Remove-Item -LiteralPath $ManagedService.StateFile, $ManagedService.ReadyFile, $ManagedService.StopFile -Force -ErrorAction SilentlyContinue
@@ -149,8 +165,9 @@ function Initialize-Python {
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
         Invoke-Checked 'py.exe' @('-3.11', '-m', 'venv', '.venv311') '创建 Python 环境失败'
     }
-    & $python -c "import json, sys; from importlib import metadata; from importlib.util import find_spec; from pathlib import Path; from urllib.parse import urlsplit; from urllib.request import url2pathname; packages = ('alembic', 'fastapi', 'psycopg', 'uvicorn', 'wechat_cli', 'wechat_mobile_office_archive'); ok = all(map(find_spec, packages)); direct = next((item.read_text('direct_url.json') for item in metadata.distributions() if item.metadata.get('Name') == 'wechat-mobile-office-archive' and item.read_text('direct_url.json')), None) if ok else None; source = Path(url2pathname(urlsplit(json.loads(direct)['url']).path)).resolve() if direct else None; sys.exit(not (ok and source == Path.cwd().resolve()))"
+    & $python -c "import json, sys; from importlib import metadata; from importlib.util import find_spec; from pathlib import Path; from urllib.parse import urlsplit; from urllib.request import url2pathname; distributions = list(metadata.distributions()); packages = ('alembic', 'fastapi', 'psycopg', 'uvicorn', 'wechat_cli', 'wechat_mobile_office_archive'); ok = all(map(find_spec, packages)); stale_cli = any(item.metadata.get('Name', '').lower() == 'wechat-cli' for item in distributions); direct = next((item.read_text('direct_url.json') for item in distributions if item.metadata.get('Name', '').lower() == 'wechat-mobile-office-archive' and item.read_text('direct_url.json')), None) if ok else None; source = Path(url2pathname(urlsplit(json.loads(direct)['url']).path)).resolve() if direct else None; sys.exit(not (ok and not stale_cli and source == Path.cwd().resolve()))"
     if ($LASTEXITCODE -ne 0) {
+        Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
         Invoke-Checked $python @('-m', 'pip', 'install', '-e', '.[server,test]') '安装 Python 依赖失败'
     }
 }
