@@ -165,9 +165,77 @@ function Initialize-Python {
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
         Invoke-Checked 'py.exe' @('-3.11', '-m', 'venv', '.venv311') '创建 Python 环境失败'
     }
-    & $python -c "import json, sys; from importlib import metadata; from importlib.util import find_spec; from pathlib import Path; from urllib.parse import urlsplit; from urllib.request import url2pathname; distributions = list(metadata.distributions()); packages = ('alembic', 'fastapi', 'psycopg', 'uvicorn', 'wechat_cli', 'wechat_mobile_office_archive'); ok = all(map(find_spec, packages)); stale_cli = any(item.metadata.get('Name', '').lower() == 'wechat-cli' for item in distributions); direct = next((item.read_text('direct_url.json') for item in distributions if item.metadata.get('Name', '').lower() == 'wechat-mobile-office-archive' and item.read_text('direct_url.json')), None) if ok else None; source = Path(url2pathname(urlsplit(json.loads(direct)['url']).path)).resolve() if direct else None; sys.exit(not (ok and not stale_cli and source == Path.cwd().resolve()))"
-    if ($LASTEXITCODE -ne 0) {
-        Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
+    $pythonProbe = @'
+import json
+import sys
+import sysconfig
+from importlib import metadata
+from importlib.util import find_spec
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+site_packages = sysconfig.get_path('purelib')
+distributions = list(metadata.distributions(path=[site_packages]))
+stale_cli = any(
+    item.metadata.get('Name', '').lower() == 'wechat-cli'
+    for item in distributions
+)
+if stale_cli:
+    print('legacy-cli-installed')
+
+required_packages = (
+    'alembic',
+    'fastapi',
+    'psycopg',
+    'uvicorn',
+    'wechat_cli',
+    'wechat_mobile_office_archive',
+)
+packages_available = all(find_spec(name) for name in required_packages)
+archive_distribution = next(
+    (
+        item
+        for item in distributions
+        if item.metadata.get('Name', '').lower()
+        == 'wechat-mobile-office-archive'
+    ),
+    None,
+)
+direct_url = (
+    archive_distribution.read_text('direct_url.json')
+    if archive_distribution
+    else None
+)
+source = (
+    Path(url2pathname(urlsplit(json.loads(direct_url)['url']).path)).resolve()
+    if direct_url
+    else None
+)
+scripts_dir = Path(sysconfig.get_path('scripts'))
+launchers_exist = all(
+    (scripts_dir / name).is_file()
+    for name in (
+        'wechat-cli.exe',
+        'wechat-mobile-office-archive.exe',
+        'mobile-office-cli.exe',
+    )
+)
+sys.exit(
+    not (
+        packages_available
+        and not stale_cli
+        and source == Path.cwd().resolve()
+        and launchers_exist
+    )
+)
+'@
+    $probeOutput = @(& $python -P -c $pythonProbe)
+    $probeExitCode = $LASTEXITCODE
+    if ($probeExitCode -ne 0) {
+        if ($probeOutput -contains 'legacy-cli-installed') {
+            Invoke-Checked $python @('-m', 'pip', 'uninstall', '-y', 'wechat-cli') '卸载旧版 wechat-cli 安装失败'
+        }
         Invoke-Checked $python @('-m', 'pip', 'install', '-e', '.[server,test]') '安装 Python 依赖失败'
     }
 }
