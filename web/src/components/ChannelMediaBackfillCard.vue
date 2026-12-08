@@ -9,8 +9,12 @@ import {
   RotateCw,
   X,
 } from "lucide-vue-next";
-import type { AccountSourceType, MediaBackfillJob } from "../types";
-import { accountSourceLabel, sourceSupportsMediaTools } from "../source";
+import type { MediaBackfillJob } from "../types";
+import {
+  resolvedSourceLabel,
+  resolvedSourceSupportsMediaTools,
+  type ResolvedAccountSource,
+} from "../source";
 import {
   backfillCountBadges,
   backfillStatusLabel,
@@ -37,7 +41,7 @@ const props = withDefaults(
     compact?: boolean;
     closable?: boolean;
     showRefreshChat?: boolean;
-    sourceType?: AccountSourceType;
+    sourceType?: ResolvedAccountSource;
   }>(),
   {
     loading: false,
@@ -69,8 +73,9 @@ const allowStart = computed(() => canStartBackfill(props.job));
 const allowPause = computed(() => canPauseBackfill(props.job));
 const allowResume = computed(() => canResumeBackfill(props.job));
 const showRetryButton = computed(() => shouldOfferRetryBackfill(props.job));
-const mediaToolsSupported = computed(() => sourceSupportsMediaTools(props.sourceType));
-const sourceLabel = computed(() => accountSourceLabel(props.sourceType));
+const sourceUnresolved = computed(() => props.sourceType === null);
+const mediaToolsSupported = computed(() => resolvedSourceSupportsMediaTools(props.sourceType));
+const sourceLabel = computed(() => resolvedSourceLabel(props.sourceType));
 
 const progressTone = computed(() => {
   if (props.job?.status === "failed") return "danger" as const;
@@ -106,7 +111,29 @@ function badgeClass(tone: string) {
     aria-label="通道历史图片回填控制"
   >
     <div
-      v-if="!mediaToolsSupported"
+      v-if="sourceUnresolved"
+      data-testid="media-backfill-unresolved"
+      class="flex items-start gap-3"
+      role="note"
+    >
+      <div
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-warning-container text-on-warning-container"
+      >
+        <AlertTriangle class="h-4 w-4" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="md-title-sm text-on-surface">历史图片回填</h3>
+          <StatusPill tone="warning" label="来源未解析" size="xs" />
+        </div>
+        <p class="mt-0.5 text-[12px] leading-relaxed text-on-surface-variant">
+          无法解析该通道的账号来源，已停用历史图片回填。请确认账号列表可用且通道关联账号仍然存在。
+        </p>
+      </div>
+    </div>
+
+    <div
+      v-else-if="!mediaToolsSupported"
       data-testid="media-backfill-unsupported"
       class="flex items-start gap-3"
       role="note"

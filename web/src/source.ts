@@ -51,6 +51,31 @@ export function normalizeAccountSource(value: unknown): AccountSourceType {
   return value === "mobile_office" ? "mobile_office" : "wechat";
 }
 
+/**
+ * A channel source starts unresolved until its account row is available.
+ * Missing accounts (list request failure or a stale account_id) must not fall
+ * back to WeChat behavior; null means "unknown, do not offer source actions".
+ */
+export type ResolvedAccountSource = AccountSourceType | null;
+
+export function resolveAccountSource(
+  account: Pick<Account, "source_type"> | null | undefined,
+): ResolvedAccountSource {
+  return account ? normalizeAccountSource(account.source_type) : null;
+}
+
+export function resolvedSourceMeta(value: ResolvedAccountSource): AccountSourceMeta | null {
+  return value === null ? null : accountSourceMeta(value);
+}
+
+export function resolvedSourceLabel(value: ResolvedAccountSource): string {
+  return value === null ? "来源未解析" : accountSourceMeta(value).label;
+}
+
+export function resolvedSourceSupportsMediaTools(value: ResolvedAccountSource): boolean {
+  return value !== null && sourceSupportsMediaTools(value);
+}
+
 export function accountSourceMeta(value: unknown): AccountSourceMeta {
   return SOURCE_META[normalizeAccountSource(value)];
 }
@@ -64,6 +89,9 @@ export function isMobileOfficeSource(value: unknown): boolean {
 }
 
 export function sourceSupportsMediaTools(value: unknown): boolean {
+  // `null` is the explicit "account/source unresolved" sentinel. Legacy
+  // undefined/unknown values still degrade to the WeChat UI contract.
+  if (value === null) return false;
   return accountSourceMeta(value).supportsMediaTools;
 }
 

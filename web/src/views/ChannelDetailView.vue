@@ -54,7 +54,12 @@ import {
   isBackfillActive,
 } from "../media";
 import { isWarmupActive } from "../warmup";
-import { accountSourceMeta, normalizeAccountSource, sourceSupportsMediaTools } from "../source";
+import {
+  resolvedSourceLabel,
+  resolvedSourceMeta,
+  resolvedSourceSupportsMediaTools,
+  resolveAccountSource,
+} from "../source";
 import { runStartDisplay, scheduleLast, scheduleNext } from "../time";
 import { useNow } from "../useNow";
 import { useUi } from "../stores/ui";
@@ -179,9 +184,13 @@ const timeZone = computed(() => channel.value?.timezone || "Asia/Shanghai");
 const channelAccount = computed(
   () => accounts.value.find((item) => item.id === channel.value?.account_id) ?? null,
 );
-const channelSource = computed(() => normalizeAccountSource(channelAccount.value?.source_type));
-const channelSourceMeta = computed(() => accountSourceMeta(channelSource.value));
-const mediaToolsSupported = computed(() => sourceSupportsMediaTools(channelSource.value));
+const channelSource = computed(() => resolveAccountSource(channelAccount.value));
+const channelSourceMeta = computed(() => resolvedSourceMeta(channelSource.value));
+const channelSourceLabel = computed(() => resolvedSourceLabel(channelSource.value));
+const sourceUnresolved = computed(() => channelSource.value === null);
+const mediaToolsSupported = computed(() =>
+  resolvedSourceSupportsMediaTools(channelSource.value),
+);
 const mobileOfficeChannel = computed(() => channelSource.value === "mobile_office");
 const sourceListLabel = computed(() =>
   mobileOfficeChannel.value ? "群聊列表" : "会话列表",
@@ -189,16 +198,16 @@ const sourceListLabel = computed(() =>
 const sourceWhitelistLabel = computed(() =>
   mobileOfficeChannel.value ? "白名单群聊" : "白名单会话",
 );
-const sourceSearchPlaceholder = computed(() =>
-  mobileOfficeChannel.value
-    ? "按群名称或群 ID 搜索..."
-    : "按会话名称或微信 username 搜索...",
-);
-const sourceSearchAriaLabel = computed(() =>
-  mobileOfficeChannel.value
-    ? "按群名称或群 ID 搜索白名单群聊"
-    : "按会话名称或微信 username 搜索白名单会话",
-);
+const sourceSearchPlaceholder = computed(() => {
+  if (mobileOfficeChannel.value) return "按群名称或群 ID 搜索...";
+  if (sourceUnresolved.value) return "按会话名称或 ID 搜索...";
+  return "按会话名称或微信 username 搜索...";
+});
+const sourceSearchAriaLabel = computed(() => {
+  if (mobileOfficeChannel.value) return "按群名称或群 ID 搜索白名单群聊";
+  if (sourceUnresolved.value) return "按会话名称或 ID 搜索白名单会话";
+  return "按会话名称或微信 username 搜索白名单会话";
+});
 const sourceEmptyText = computed(() =>
   mobileOfficeChannel.value
     ? "白名单为空，请先编辑通道添加群聊"
@@ -1016,16 +1025,19 @@ onUnmounted(() => {
                     data-testid="channel-source-badge"
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
                     :class="
-                      channelSource === 'mobile_office'
-                        ? 'bg-tertiary-container text-on-tertiary-container'
-                        : 'bg-surface-high text-on-surface-variant'
+                      sourceUnresolved
+                        ? 'bg-warning-container text-on-warning-container'
+                        : channelSource === 'mobile_office'
+                          ? 'bg-tertiary-container text-on-tertiary-container'
+                          : 'bg-surface-high text-on-surface-variant'
                     "
-                    :aria-label="`账号来源：${channelSourceMeta.label}`"
-                    :title="`账号来源：${channelSourceMeta.label}`"
+                    :aria-label="`账号来源：${channelSourceLabel}`"
+                    :title="`账号来源：${channelSourceLabel}`"
                   >
-                    <Smartphone v-if="channelSource === 'mobile_office'" class="h-3 w-3 shrink-0" />
+                    <AlertTriangle v-if="sourceUnresolved" class="h-3 w-3 shrink-0" />
+                    <Smartphone v-else-if="channelSource === 'mobile_office'" class="h-3 w-3 shrink-0" />
                     <MessageCircle v-else class="h-3 w-3 shrink-0" />
-                    <span>{{ channelSourceMeta.label }}</span>
+                    <span>{{ channelSourceLabel }}</span>
                   </span>
                   <span
                     v-if="!channel.enabled"

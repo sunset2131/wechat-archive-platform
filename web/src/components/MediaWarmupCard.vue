@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import {
+  AlertTriangle,
   CloudDownload,
   FolderSearch,
   RefreshCw,
@@ -8,8 +9,12 @@ import {
   Timer,
   Waypoints,
 } from "lucide-vue-next";
-import type { AccountSourceType, MediaWarmupPlan } from "../types";
-import { accountSourceLabel, sourceSupportsMediaTools } from "../source";
+import type { MediaWarmupPlan } from "../types";
+import {
+  resolvedSourceLabel,
+  resolvedSourceSupportsMediaTools,
+  type ResolvedAccountSource,
+} from "../source";
 import {
   isWarmupActive,
   isWarmupStopping,
@@ -37,7 +42,7 @@ const props = withDefaults(
     error?: string;
     walkConversation?: string | null;
     timezone?: string;
-    sourceType?: AccountSourceType;
+    sourceType?: ResolvedAccountSource;
   }>(),
   {
     loading: false,
@@ -62,8 +67,9 @@ const groups = computed(() => warmupGroups(props.plan));
 const progress = computed(() => warmupProgress(job.value));
 const minutes = ref(15);
 const command = computed(() => walkCommand(props.walkConversation));
-const mediaToolsSupported = computed(() => sourceSupportsMediaTools(props.sourceType));
-const sourceLabel = computed(() => accountSourceLabel(props.sourceType));
+const sourceUnresolved = computed(() => props.sourceType === null);
+const mediaToolsSupported = computed(() => resolvedSourceSupportsMediaTools(props.sourceType));
+const sourceLabel = computed(() => resolvedSourceLabel(props.sourceType));
 
 const progressTone = computed(() => {
   if (job.value?.status === "failed") return "danger" as const;
@@ -100,7 +106,29 @@ const updatedLabel = computed(() => {
 <template>
   <section class="md-card-filled overflow-hidden" aria-label="客户端图片补采">
     <div
-      v-if="!mediaToolsSupported"
+      v-if="sourceUnresolved"
+      data-testid="media-warmup-unresolved"
+      class="flex items-start gap-3 p-4 sm:p-5"
+      role="note"
+    >
+      <div
+        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-warning-container text-on-warning-container"
+      >
+        <AlertTriangle class="h-5 w-5" />
+      </div>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="md-title-sm text-on-surface">客户端图片补采</h3>
+          <StatusPill tone="warning" label="来源未解析" size="xs" />
+        </div>
+        <p class="md-body-sm mt-0.5 text-on-surface-variant">
+          无法解析该通道的账号来源，已停用客户端图片补采与微信查看器走查。请确认账号列表可用且通道关联账号仍然存在。
+        </p>
+      </div>
+    </div>
+
+    <div
+      v-else-if="!mediaToolsSupported"
       data-testid="media-warmup-unsupported"
       class="flex items-start gap-3 p-4 sm:p-5"
       role="note"

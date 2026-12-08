@@ -24,6 +24,9 @@ import {
   groupAccountsBySource,
   metadataSyncDetail,
   normalizeAccountSource,
+  resolvedSourceLabel,
+  resolvedSourceSupportsMediaTools,
+  resolveAccountSource,
   sourceSupportsMediaTools,
 } from "./source";
 import type {
@@ -301,6 +304,18 @@ describe("account source labels and metadata sync copy", () => {
     });
   });
 
+  it("keeps a missing channel account unresolved instead of falling back to WeChat", () => {
+    expect(resolveAccountSource(null)).toBeNull();
+    expect(resolveAccountSource(undefined)).toBeNull();
+    expect(resolveAccountSource({ source_type: undefined })).toBe("wechat");
+    expect(resolvedSourceLabel(null)).toBe("来源未解析");
+    expect(resolvedSourceLabel("wechat")).toBe("微信");
+    expect(resolvedSourceSupportsMediaTools(null)).toBe(false);
+    expect(sourceSupportsMediaTools(null)).toBe(false);
+    expect(resolvedSourceSupportsMediaTools("wechat")).toBe(true);
+    expect(resolvedSourceSupportsMediaTools("mobile_office")).toBe(false);
+  });
+
   it("groups accounts by source in a stable order for the native select", () => {
     const groups = groupAccountsBySource([mobileOfficeAccount, wechatAccount]);
     expect(groups.map((group) => group.source)).toEqual(["wechat", "mobile_office"]);
@@ -454,6 +469,34 @@ describe("source-aware media control cards", () => {
     expect(warmupHtml).toContain("扫描本机");
     expect(warmupHtml).toContain("微信查看器走查");
     expect(warmupHtml).not.toContain('data-testid="media-warmup-unsupported"');
+  });
+
+  it("renders unresolved media cards without enabling WeChat actions", async () => {
+    const backfillHtml = await renderSsr(() =>
+      h(ChannelMediaBackfillCard, {
+        channelName: "来源未知通道",
+        job: null,
+        sourceType: null,
+      }),
+    );
+    expect(backfillHtml).toContain('data-testid="media-backfill-unresolved"');
+    expect(backfillHtml).toContain("来源未解析");
+    expect(backfillHtml).not.toContain("开始回填");
+    expect(backfillHtml).not.toContain("刷新回填进度");
+    expect(backfillHtml).not.toContain("移动办公不可用");
+
+    const warmupHtml = await renderSsr(() =>
+      h(MediaWarmupCard, {
+        channelName: "来源未知通道",
+        plan: { pending_total: 0, groups: [], job: null } satisfies MediaWarmupPlan,
+        sourceType: null,
+      }),
+    );
+    expect(warmupHtml).toContain('data-testid="media-warmup-unresolved"');
+    expect(warmupHtml).toContain("来源未解析");
+    expect(warmupHtml).not.toContain("扫描本机");
+    expect(warmupHtml).not.toContain("副作用：打开会话会把消息标为已读");
+    expect(warmupHtml).not.toContain("移动办公不可用");
   });
 });
 
@@ -693,6 +736,53 @@ describe("mobile office channel UI integration", () => {
     }
   });
 
+  it("keeps WeChat media cards and lightbox disabled when the source is unresolved", async () => {
+    const imageMessage = makeMessage({
+      id: 11,
+      msg_type: "图片",
+      content_text: "[图片]",
+      media: [
+        {
+          id: 502,
+          kind: "image",
+          variant: "original",
+          status: "available",
+          url: "/api/v1/media/502",
+        },
+      ],
+    });
+    const page: MessagePage = {
+      messages: [imageMessage],
+      has_more: false,
+      next_before_id: null,
+      next_before_time: null,
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(page)));
+
+    interface ReaderState {
+      [key: string]: unknown;
+      messages: Message[];
+      lightboxItems: unknown[];
+      messageMedia: (message: Message) => unknown[];
+    }
+
+    const reader = await mountSetupComponent<ReaderState>(ChatReader, () => ({
+      channelId: 7,
+      conversation: sampleSource,
+      timezone: "Asia/Shanghai",
+      sourceType: null,
+    }));
+    try {
+      await vi.waitFor(() => expect(reader.state.messages).toHaveLength(1));
+      await flushMicrotasks();
+      expect(reader.state.lightboxItems).toHaveLength(0);
+      expect(reader.state.messageMedia(reader.state.messages[0])).toHaveLength(0);
+      expect(reader.renderHtml()).not.toContain("m3-media-card");
+    } finally {
+      reader.unmount();
+    }
+  });
+
   it("keeps the source and account immutable when editing an existing channel", async () => {
     vi.stubGlobal(
       "fetch",
@@ -732,8 +822,9 @@ describe("mobile office channel UI integration", () => {
   function detailFetch(
     account: Account,
     requested: string[],
+    channelAccountId = account.id,
   ): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
-    const channel = makeChannel({ account_id: account.id });
+    const channel = makeChannel({ account_id: channelAccountId });
     return async (input, init) => {
       const url = String(input);
       requested.push(`${(init?.method || "GET").toUpperCase()} ${url}`);
@@ -793,6 +884,104 @@ describe("mobile office channel UI integration", () => {
       await flushMicrotasks();
       // Child cards are tested directly above; this guards that the runs pane
       // still renders and the parent never offers media actions.
+      const runsHtml = mounted.renderHtml();
+      expect(runsHtml).toContain("最近运行（0）");
+      expect(runsHtml).not.toContain("开始回填");
+      expect(runsHtml).not.toContain("扫描本机");
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("treats a failed accounts lookup as unresolved and never requests media operations", async () => {
+    const requested: string[] = [];
+    const fallbackFetch = detailFetch(wechatAccount, requested);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/v1/accounts") {
+          requested.push(`${(init?.method || "GET").toUpperCase()} ${url}`);
+          return jsonResponse({ detail: "accounts unavailable" }, 503);
+        }
+        return fallbackFetch(input, init);
+      }),
+    );
+
+    const mounted = await mountSetupComponent<{
+      loading: boolean;
+      tab: "chats" | "runs" | "access";
+      mediaToolsSupported: boolean;
+      channelSource: string | null;
+      channelSourceMeta: { label: string } | null;
+      channelSourceLabel: string;
+      sourceUnresolved: boolean;
+    }>(ChannelDetailView, () => ({}), "/channels/7");
+
+    try {
+      await vi.waitFor(() => expect(mounted.state.loading).toBe(false));
+      await flushMicrotasks();
+
+      expect(mounted.state.channelSource).toBeNull();
+      expect(mounted.state.channelSourceMeta).toBeNull();
+      expect(mounted.state.channelSourceLabel).toBe("来源未解析");
+      expect(mounted.state.sourceUnresolved).toBe(true);
+      expect(mounted.state.mediaToolsSupported).toBe(false);
+      expect(requested).toContain("GET /api/v1/accounts");
+      expect(requested.some((item) => item.includes("/media-backfill"))).toBe(false);
+      expect(requested.some((item) => item.includes("/media-warmup"))).toBe(false);
+
+      const html = mounted.renderHtml();
+      expect(html).toContain('data-testid="channel-source-badge"');
+      expect(html).toContain("来源未解析");
+      expect(html).not.toContain("图片回填");
+      expect(html).not.toContain("微信 username");
+
+      mounted.state.tab = "runs";
+      await flushMicrotasks();
+      const runsHtml = mounted.renderHtml();
+      expect(runsHtml).toContain("最近运行（0）");
+      expect(runsHtml).not.toContain("开始回填");
+      expect(runsHtml).not.toContain("扫描本机");
+      expect(runsHtml).not.toContain("微信查看器走查");
+      expect(runsHtml).not.toContain("移动办公不可用");
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("treats a channel account missing from /accounts as unresolved", async () => {
+    const requested: string[] = [];
+    // The channel points at wechatAccount.id, but only a different account is listed.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(detailFetch(mobileOfficeAccount, requested, wechatAccount.id)),
+    );
+
+    const mounted = await mountSetupComponent<{
+      loading: boolean;
+      tab: "chats" | "runs" | "access";
+      mediaToolsSupported: boolean;
+      channelSource: string | null;
+      sourceUnresolved: boolean;
+    }>(ChannelDetailView, () => ({}), "/channels/7");
+
+    try {
+      await vi.waitFor(() => expect(mounted.state.loading).toBe(false));
+      await flushMicrotasks();
+
+      expect(mounted.state.channelSource).toBeNull();
+      expect(mounted.state.sourceUnresolved).toBe(true);
+      expect(mounted.state.mediaToolsSupported).toBe(false);
+      expect(requested.some((item) => item.includes("/media-backfill"))).toBe(false);
+      expect(requested.some((item) => item.includes("/media-warmup"))).toBe(false);
+
+      const html = mounted.renderHtml();
+      expect(html).toContain("来源未解析");
+      expect(html).not.toContain("图片回填");
+
+      mounted.state.tab = "runs";
+      await flushMicrotasks();
       const runsHtml = mounted.renderHtml();
       expect(runsHtml).toContain("最近运行（0）");
       expect(runsHtml).not.toContain("开始回填");

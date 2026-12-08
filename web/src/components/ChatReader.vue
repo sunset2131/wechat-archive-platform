@@ -26,7 +26,6 @@ import {
 } from "lucide-vue-next";
 import { api } from "../api";
 import type {
-  AccountSourceType,
   Conversation,
   Message,
   MessageFilterParams,
@@ -43,7 +42,7 @@ import {
   senderAvatarClass,
 } from "../chat";
 import { classifyMobileOfficeMessage } from "../mobileOffice";
-import { isMobileOfficeSource } from "../source";
+import { isMobileOfficeSource, type ResolvedAccountSource } from "../source";
 import {
   accumulateScopedSenderSuggestions,
   buildMessagesQueryParams,
@@ -85,9 +84,13 @@ const props = defineProps<{
   channelContentRegexEnabled?: boolean;
   channelContentRegex?: string | null;
   channelVisibilityVersion?: number | null;
-  sourceType?: AccountSourceType;
+  sourceType?: ResolvedAccountSource;
 }>();
 
+const sourceUnresolved = computed(() => props.sourceType === null);
+const mediaPresentationEnabled = computed(
+  () => !sourceUnresolved.value && !isMobileOfficeSource(props.sourceType),
+);
 const mobileOfficeSource = computed(() => isMobileOfficeSource(props.sourceType));
 
 function classifyForSource(message: Message) {
@@ -181,7 +184,8 @@ const resolvedMediaMap = computed(() => {
   const map = new Map<number, ResolvedImageMedia[]>();
   // Mobile Office never exposes attachments: no media card, lightbox item, or
   // media metadata row may be derived from its archived type placeholders.
-  if (mobileOfficeSource.value) return map;
+  // An unresolved channel source likewise disables every WeChat media action.
+  if (!mediaPresentationEnabled.value) return map;
   for (const msg of visibleMessages.value) {
     const resolved = resolveMessageMedia(msg);
     if (resolved.length > 0) map.set(msg.id, resolved);
@@ -227,7 +231,7 @@ function messageMedia(message: Message): ResolvedImageMedia[] {
 }
 
 function hasImagePresentation(message: Message): boolean {
-  if (mobileOfficeSource.value) return false;
+  if (!mediaPresentationEnabled.value) return false;
   return messageMedia(message).length > 0 || classifyMessage(message).kind === "image";
 }
 
