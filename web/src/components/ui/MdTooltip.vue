@@ -14,11 +14,13 @@ const props = withDefaults(
     placement?: TooltipPlacement;
     disabled?: boolean;
     delayMs?: number;
+    anchorClass?: string;
   }>(),
   {
     placement: "top",
     disabled: false,
     delayMs: 160,
+    anchorClass: "shrink-0",
   },
 );
 
@@ -193,7 +195,8 @@ onUnmounted(() => {
 <template>
   <span
     ref="anchorRef"
-    class="inline-flex shrink-0"
+    class="inline-flex"
+    :class="anchorClass"
     @pointerenter="onPointerEnter"
     @pointerleave="onPointerLeave"
     @pointerdown="onPointerDown"

@@ -81,6 +81,7 @@ import StatusPill from "../components/ui/StatusPill.vue";
 import RunBatchBadge from "../components/ui/RunBatchBadge.vue";
 import RunScheduleWait from "../components/ui/RunScheduleWait.vue";
 import CopyCodeBlock from "../components/ui/CopyCodeBlock.vue";
+import MdTooltip from "../components/ui/MdTooltip.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import FavoriteButton from "../components/ui/FavoriteButton.vue";
 import ModalDialog from "../components/ui/ModalDialog.vue";
@@ -1389,8 +1390,10 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <div class="mt-0.5 flex items-center gap-1.5 text-[11px] opacity-75">
-                  <span>{{ item.is_group ? "群聊" : "私聊" }}</span>
-                  <span class="truncate font-mono">{{ item.username }}</span>
+                  <span class="shrink-0 whitespace-nowrap">{{ item.is_group ? "群聊" : "私聊" }}</span>
+                  <MdTooltip :text="item.username" anchor-class="min-w-0 flex-1">
+                    <span class="block w-full truncate font-mono">{{ item.username }}</span>
+                  </MdTooltip>
                 </div>
               </div>
             </button>
@@ -1784,8 +1787,10 @@ onUnmounted(() => {
                 </span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5 text-[11px] opacity-75">
-                <span>{{ item.is_group ? "群聊" : "私聊" }}</span>
-                <span class="truncate font-mono">{{ item.username }}</span>
+                <span class="shrink-0 whitespace-nowrap">{{ item.is_group ? "群聊" : "私聊" }}</span>
+                <MdTooltip :text="item.username" anchor-class="min-w-0 flex-1">
+                  <span class="block w-full truncate font-mono">{{ item.username }}</span>
+                </MdTooltip>
               </div>
             </div>
           </button>

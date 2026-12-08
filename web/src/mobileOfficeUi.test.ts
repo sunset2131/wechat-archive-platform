@@ -893,6 +893,31 @@ describe("mobile office channel UI integration", () => {
     }
   });
 
+  it("keeps the group label horizontal and truncates long conversation ids", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(detailFetch(mobileOfficeAccount, requested)));
+
+    const mounted = await mountSetupComponent<{ loading: boolean }>(
+      ChannelDetailView,
+      () => ({}),
+      "/channels/7",
+    );
+
+    try {
+      await vi.waitFor(() => expect(mounted.state.loading).toBe(false));
+      await flushMicrotasks();
+
+      const html = mounted.renderHtml();
+      // The label must never shrink or wrap; the conversation id gets the
+      // truncating column instead (nested tooltip content is not part of the
+      // harness' direct ssrRender output).
+      expect(html).toContain('class="shrink-0 whitespace-nowrap">群聊</span>');
+      expect(html).not.toContain('<span>群聊</span>');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it("treats a failed accounts lookup as unresolved and never requests media operations", async () => {
     const requested: string[] = [];
     const fallbackFetch = detailFetch(wechatAccount, requested);
