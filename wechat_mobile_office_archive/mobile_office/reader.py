@@ -21,6 +21,19 @@ from .identity import IdentityError, account_identity
 BUSY_TIMEOUT_MS = 5000
 MAX_PAGE_SIZE = 500
 _GROUP_ID_RE = re.compile(r"[0-9]{1,51}\Z")
+_MESSAGE_TYPES = {
+    "text": (1, "text", ""), "funguide": (1, "text", ""), "notice": (1, "text", ""),
+    "image": (3, "image", "[图片]"), "img": (3, "image", "[图片]"),
+    "picture": (3, "image", "[图片]"), "image/jpeg": (3, "image", "[图片]"),
+    "image/png": (3, "image", "[图片]"),
+    "video": (43, "video", "[视频]"), "audio": (34, "audio", "[语音]"),
+    "voice": (34, "audio", "[语音]"), "file": (49, "file", "[文件]"),
+    "document": (49, "file", "[文件]"), "card": (42, "contact", "[名片]"),
+    "vcard": (42, "contact", "[名片]"), "contact": (42, "contact", "[名片]"),
+    "location": (48, "location", "[位置]"), "geo": (48, "location", "[位置]"),
+    "recalls": (10000, "system", "[消息已撤回]"),
+    "notify/groupmemberchangenotify": (10000, "system", "[群成员变更]"),
+}
 
 
 def is_x64_pe_dll(path: Path) -> bool:
@@ -484,26 +497,12 @@ class MobileOfficeReader:
         nickname_digits = "".join(re.findall(r"[0-9]", sender_name))
         if len(nickname_digits) in {11, 13}:
             sender_name = "成员"
-        type_map = {
-            "text": ("text", ""), "funguide": ("text", ""), "notice": ("text", ""),
-            "image": ("image", "[图片]"), "img": ("image", "[图片]"), "picture": ("image", "[图片]"),
-            "video": ("video", "[视频]"), "audio": ("audio", "[语音]"), "voice": ("audio", "[语音]"),
-            "file": ("file", "[文件]"), "document": ("file", "[文件]"),
-            "card": ("contact", "[名片]"), "vcard": ("contact", "[名片]"), "contact": ("contact", "[名片]"),
-            "location": ("location", "[位置]"), "geo": ("location", "[位置]"),
-        }
-        msg_type, placeholder = type_map.get(content_type, ("unknown", f"[移动办公消息：{content_type or '未知类型'}]"))
+        fallback = f"[移动办公消息：{content_type or '未知类型'}]"
+        base_type, msg_type, placeholder = _MESSAGE_TYPES.get(content_type, (0, "unknown", fallback))
         content_text = content if msg_type == "text" else placeholder
-        base_type = {
-            "text": 1, "funguide": 1, "notice": 1,
-            "image": 3, "img": 3, "picture": 3,
-            "video": 43, "audio": 34, "voice": 34,
-            "file": 49, "document": 49, "card": 42, "vcard": 42,
-            "contact": 42, "location": 48, "geo": 48,
-        }.get(content_type, 0)
+        if encoding == "base64" and base_type not in (3, 10000):
+            content_text = fallback
         content_json = {"source": "mobile_office", "content_type": content_type}
-        if encoding == "base64":
-            content_text = f"[移动办公消息：{content_type or '未知类型'}]"
         return MobileOfficeMessage(
             int(row["id"]), str(external_id), timestamp_ms,
             str(row.get("sender") or ""), sender_name or "成员",

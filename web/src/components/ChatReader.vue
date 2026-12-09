@@ -42,7 +42,7 @@ import {
   senderAvatarClass,
 } from "../chat";
 import { classifyMobileOfficeMessage } from "../mobileOffice";
-import { isMobileOfficeSource, type ResolvedAccountSource } from "../source";
+import { isMobileOfficeSource, sourceSupportsImageArchive, type ResolvedAccountSource } from "../source";
 import {
   accumulateScopedSenderSuggestions,
   buildMessagesQueryParams,
@@ -87,10 +87,7 @@ const props = defineProps<{
   sourceType?: ResolvedAccountSource;
 }>();
 
-const sourceUnresolved = computed(() => props.sourceType === null);
-const mediaPresentationEnabled = computed(
-  () => !sourceUnresolved.value && !isMobileOfficeSource(props.sourceType),
-);
+const mediaPresentationEnabled = computed(() => sourceSupportsImageArchive(props.sourceType));
 const mobileOfficeSource = computed(() => isMobileOfficeSource(props.sourceType));
 
 function classifyForSource(message: Message) {
@@ -182,12 +179,9 @@ const listRows = computed(() =>
 
 const resolvedMediaMap = computed(() => {
   const map = new Map<number, ResolvedImageMedia[]>();
-  // Mobile Office never exposes attachments: no media card, lightbox item, or
-  // media metadata row may be derived from its archived type placeholders.
-  // An unresolved channel source likewise disables every WeChat media action.
   if (!mediaPresentationEnabled.value) return map;
   for (const msg of visibleMessages.value) {
-    const resolved = resolveMessageMedia(msg);
+    const resolved = resolveMessageMedia(msg, props.sourceType ?? undefined);
     if (resolved.length > 0) map.set(msg.id, resolved);
   }
   return map;
@@ -213,6 +207,7 @@ const lightboxItems = computed<LightboxImageItem[]>(() => {
         statusLabel: item.info.label,
         statusTone: item.info.tone,
         isThumbnailFallback: item.isThumbnailFallback,
+        isNonOriginal: item.isNonOriginal,
         recoveryHint: item.recoveryHint,
         errorSummary: item.errorSummary,
         mimeType: item.mimeType,
@@ -232,7 +227,7 @@ function messageMedia(message: Message): ResolvedImageMedia[] {
 
 function hasImagePresentation(message: Message): boolean {
   if (!mediaPresentationEnabled.value) return false;
-  return messageMedia(message).length > 0 || classifyMessage(message).kind === "image";
+  return messageMedia(message).length > 0 || classifyForSource(message).kind === "image";
 }
 
 function openLightbox(mediaKey: string) {
@@ -293,7 +288,8 @@ const virtualizer = useVirtualizer(
         const row = items[index];
         if (!row || row.kind === "date") return 48;
         return estimateMessageRowHeight(row.message, row.grouped, {
-          plainText: mobileOfficeSource.value,
+          plainText: !mediaPresentationEnabled.value ||
+            (mobileOfficeSource.value && !hasImagePresentation(row.message)),
         });
       },
       getItemKey: (index: number) => items[index]?.key ?? index,
@@ -1331,6 +1327,7 @@ defineExpose({
                           :legacy-image="messageMedia(item.row.message).length === 0"
                           :sender-name="item.row.message.sender_display_name || item.row.message.sender_username || '未知发送者'"
                           :is-self="item.row.message.is_self"
+                          :source-type="sourceType ?? undefined"
                           :caption="classifyForSource(item.row.message).body"
                           @open-preview="openLightbox"
                         />

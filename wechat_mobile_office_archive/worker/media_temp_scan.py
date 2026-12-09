@@ -44,7 +44,7 @@ def _wechat_root(account: Account) -> Path | None:
 
 def _next_account_id(db, requested_id: int | None) -> int | None:
     if requested_id is not None:
-        return requested_id if db.get(Account, requested_id) is not None else None
+        return db.scalar(select(Account.id).where(Account.id == requested_id, Account.source_type == "wechat"))
 
     has_authorized_images = (
         select(Message.id)
@@ -71,6 +71,7 @@ def _next_account_id(db, requested_id: int | None) -> int | None:
     account_ids = db.scalars(
         select(Account.id)
         .where(
+            Account.source_type == "wechat",
             Account.db_dir.is_not(None),
             has_authorized_images,
             exists(

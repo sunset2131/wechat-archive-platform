@@ -44,6 +44,9 @@ class DecodeResult:
     height: int | None = None
     error_summary: str | None = None
     recovery_hint: str | None = None
+    # Provenance of the stored bytes: "local" for verified source files,
+    # "cdn" for vendor CDN copies that are not the message's original.
+    source: str = "local"
 
 
 class MediaDecodeError(ValueError):

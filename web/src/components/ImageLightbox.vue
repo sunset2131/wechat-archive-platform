@@ -213,6 +213,12 @@ onUnmounted(() => {
                 :label="activeItem.statusLabel"
                 size="xs"
               />
+              <StatusPill
+                v-if="activeItem.isNonOriginal"
+                tone="info"
+                label="非原图"
+                size="xs"
+              />
               <span
                 v-if="items.length > 1"
                 class="tabular shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-white/90"
@@ -274,8 +280,8 @@ onUnmounted(() => {
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              aria-label="在新标签页打开原图"
-              title="在新标签页打开"
+              :aria-label="activeItem.isThumbnailFallback ? '在新标签页打开缩略图' : '在新标签页打开原图'"
+              :title="activeItem.isThumbnailFallback ? '在新标签页打开缩略图' : '在新标签页打开原图'"
             >
               <ExternalLink class="h-4 w-4" />
             </a>
@@ -283,8 +289,8 @@ onUnmounted(() => {
               :href="activeItem.src"
               download
               class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              aria-label="下载图片"
-              title="下载图片"
+              :aria-label="activeItem.isThumbnailFallback ? '下载缩略图' : '下载图片'"
+              :title="activeItem.isThumbnailFallback ? '下载缩略图' : '下载图片'"
             >
               <Download class="h-4 w-4" />
             </a>

@@ -17,7 +17,6 @@ from ..db.models import (
     MediaAsset,
     Message,
     MessageMedia,
-    Account,
 )
 from ..db.session import get_db
 from ..security import hash_token
@@ -202,11 +201,6 @@ def channel_media(
     channel: Channel = Depends(channel_from_token),
     db: Session = Depends(get_db),
 ):
-    source_type = db.scalar(
-        select(Account.source_type).where(Account.id == channel.account_id)
-    )
-    if source_type == "mobile_office":
-        raise HTTPException(status_code=409, detail="media operations are unavailable for Mobile Office sources")
     prepare_regex_query(db, channel_id=channel.id)
     token_hash = hash_token(request.headers.get("x-channel-token", ""))
     asset = db.execute(

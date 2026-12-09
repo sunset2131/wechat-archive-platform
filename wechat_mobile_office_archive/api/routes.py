@@ -127,7 +127,7 @@ def _messages_with_media(db: Session, messages: list[Message], channel_id: int) 
     return results
 
 
-def _require_wechat_media_source(db: Session, channel_id: int) -> None:
+def _require_wechat_warmup_source(db: Session, channel_id: int) -> None:
     source_type = db.scalar(
         select(Account.source_type)
         .join(Channel, Channel.account_id == Account.id)
@@ -861,7 +861,6 @@ def channel_media(
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
-    _require_wechat_media_source(db, channel_id)
     prepare_regex_query(db, channel_id=channel_id)
     row = db.execute(
         select(MediaAsset)
@@ -901,7 +900,6 @@ def get_media_backfill(
     db: Session = Depends(get_db),
     _=Depends(current_admin),
 ):
-    _require_wechat_media_source(db, channel_id)
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
     job = db.scalar(
@@ -923,7 +921,6 @@ def start_media_backfill(
     channel = db.get(Channel, channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="channel not found")
-    _require_wechat_media_source(db, channel_id)
     db.execute(
         text(
             "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
@@ -967,7 +964,6 @@ def start_media_backfill(
 
 
 def _set_backfill_state(channel_id: int, state: str, db: Session) -> MediaBackfillOut:
-    _require_wechat_media_source(db, channel_id)
     if state == "pending":
         db.execute(
             text(
@@ -981,6 +977,8 @@ def _set_backfill_state(channel_id: int, state: str, db: Session) -> MediaBackfi
         )
         if active_warmup:
             raise HTTPException(status_code=409, detail="an image warm-up is active")
+    if db.get(Channel, channel_id, with_for_update=True) is None:
+        raise HTTPException(status_code=404, detail="channel not found")
     job = db.scalar(
         select(MediaBackfill)
         .where(
@@ -1040,7 +1038,7 @@ def resume_media_backfill(
 def _warmup_plan_out(
     db: Session, channel_id: int, *, include_groups: bool = True
 ) -> MediaWarmupPlanOut:
-    _require_wechat_media_source(db, channel_id)
+    _require_wechat_warmup_source(db, channel_id)
     from ..media_warmup.plan import build_plan
 
     if include_groups:
@@ -1101,7 +1099,7 @@ def get_media_warmup(
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
-    _require_wechat_media_source(db, channel_id)
+    _require_wechat_warmup_source(db, channel_id)
     return _warmup_plan_out(db, channel_id, include_groups=include_groups)
 
 
@@ -1114,7 +1112,7 @@ def start_media_warmup(
 ):
     if db.get(Channel, channel_id) is None:
         raise HTTPException(status_code=404, detail="channel not found")
-    _require_wechat_media_source(db, channel_id)
+    _require_wechat_warmup_source(db, channel_id)
     db.execute(
         text(
             "SELECT pg_advisory_xact_lock(hashtextextended('wechat-media-maintenance', 0))"
@@ -1157,7 +1155,7 @@ def stop_media_warmup(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    _require_wechat_media_source(db, channel_id)
+    _require_wechat_warmup_source(db, channel_id)
     job = db.scalar(
         select(MediaWarmupJob)
         .where(

@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import sqlite3
 import struct
+import threading
 import uuid
+from zipfile import ZipFile
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 
+from wechat_mobile_office_archive.api.channel_ports import _ChannelHandler
 from wechat_mobile_office_archive.archive.media import process_temp_image_candidate
 from wechat_mobile_office_archive.archive.temp_media import index_temp_images
 from wechat_mobile_office_archive.collector.media import store_asset
@@ -40,9 +47,9 @@ def _login(client):
     return response.json()["csrf"]
 
 
-def _seed_image(db):
+def _seed_image(db, source_type="wechat"):
     suffix = uuid.uuid4().hex[:8]
-    account = Account(wxid=f"wxid_media_{suffix}", display_name="Media Test")
+    account = Account(wxid=f"wxid_media_{suffix}", display_name="Media Test", source_type=source_type)
     db.add(account)
     db.flush()
     conversation = Conversation(
@@ -81,14 +88,15 @@ def _seed_image(db):
     return account, conversation, message
 
 
-def test_message_media_admin_and_channel_token_access(db, client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("source_type", ["wechat", "mobile_office"])
+def test_message_media_admin_and_channel_token_access(db, client, monkeypatch, tmp_path, source_type):
     media_dir = tmp_path / "media"
     monkeypatch.setattr(get_settings(), "media_dir", media_dir)
     image = b"\xff\xd8\xffmedia-fixture-" + uuid.uuid4().hex.encode("ascii")
     relative, mime, size, width, height = store_asset(
         image, media_dir, max_bytes=1024
     )
-    account, conversation, message = _seed_image(db)
+    account, conversation, message = _seed_image(db, source_type)
     digest = sha256(image).hexdigest()
     asset = MediaAsset(
         sha256=digest,
@@ -132,6 +140,7 @@ def test_message_media_admin_and_channel_token_access(db, client, monkeypatch, t
     )
     assert messages.status_code == 200
     assert messages.json()["messages"][0]["media"][0]["url"] == media_url
+    assert messages.json()["messages"][0]["media"][0]["source"] == "local"
     image_response = client.get(media_url)
     assert image_response.status_code == 200
     assert image_response.content == image
@@ -149,6 +158,48 @@ def test_message_media_admin_and_channel_token_access(db, client, monkeypatch, t
     token_media_url = token_messages.json()["messages"][0]["media"][0]["url"]
     assert client.get(token_media_url, headers=channel_headers).content == image
     assert client.get(token_media_url, headers={"X-Channel-Token": "invalid"}).status_code == 401
+
+    if source_type == "mobile_office":
+        exported = client.post(
+            f"/api/v1/channels/{channel_id}/exports/download", headers=admin_headers,
+            json={"conversation_ids": [conversation.id], "format": "json", "include_images": True},
+        )
+        assert exported.status_code == 200, exported.text if exported.status_code != 200 else ""
+        with ZipFile(io.BytesIO(exported.content)) as bundle:
+            assert bundle.read(f"images/{asset.id}.jpg") == image
+
+        handler = type("DedicatedMobileMediaHandler", (_ChannelHandler,), {"channel_id": channel_id})
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            port = server.server_address[1]
+            db.get(Channel, channel_id).api_port = port
+            db.commit()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as connection:
+                    connection.request("GET", f"/v1/media/{media.id}", headers=channel_headers)
+                    response = connection.getresponse()
+                    assert response.status == 200
+                    assert response.read() == image
+                changed = client.put(
+                    f"/api/v1/channels/{channel_id}", headers=admin_headers,
+                    json={"content_regex_enabled": True, "content_regex": "^unmatched$"},
+                )
+                assert changed.status_code == 200, changed.text
+                cached_headers = {**channel_headers, "If-None-Match": f'"{digest}"'}
+                assert client.get(media_url, headers=cached_headers).status_code == 404
+                assert client.get(token_media_url, headers=cached_headers).status_code == 404
+                with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as connection:
+                    connection.request("GET", f"/v1/media/{media.id}", headers=cached_headers)
+                    response = connection.getresponse()
+                    assert response.status == 404
+                    response.read()
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                db.refresh(db.get(Channel, channel_id))
+                db.get(Channel, channel_id).api_port = None
+                db.commit()
 
     removed = client.put(
         f"/api/v1/channels/{channel_id}",

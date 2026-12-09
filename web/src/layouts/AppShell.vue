@@ -163,7 +163,7 @@ onUnmounted(() => {
           <RouterLink
             to="/dashboard"
             class="group flex items-center gap-2.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            title="微信归档 · 本地聊天归档工作台"
+            title="微信与中移办公归档 · 本地聊天归档工作台"
           >
             <div
               class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-primary text-on-primary shadow-m3-1 transition-all duration-200 group-hover:rounded-[18px]"
@@ -172,7 +172,7 @@ onUnmounted(() => {
               <Archive class="h-5 w-5" />
             </div>
             <div v-if="ui.railExpanded" class="min-w-0">
-              <div class="truncate text-[14px] font-bold tracking-tight text-on-surface">微信归档</div>
+              <div class="truncate text-[14px] font-bold tracking-tight text-on-surface">微信与中移办公归档</div>
               <div class="truncate font-mono text-[10px] font-medium text-on-surface-variant">
                 LOCAL ARCHIVE
               </div>
@@ -400,7 +400,7 @@ onUnmounted(() => {
           <RouterLink
             to="/dashboard"
             class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-primary text-on-primary shadow-m3-1 lg:hidden"
-            aria-label="微信归档首页"
+            aria-label="微信与中移办公归档首页"
           >
             <Archive class="h-4 w-4" />
           </RouterLink>

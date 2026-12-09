@@ -365,6 +365,7 @@ class MessageMedia(Base):
             "'unsupported_format', 'too_large')",
             name="message_media_status",
         ),
+        CheckConstraint("source IN ('local', 'cdn')", name="message_media_source"),
         Index("ix_message_media_status_message", "status", "message_id"),
     )
 
@@ -377,6 +378,11 @@ class MessageMedia(Base):
     )
     variant: Mapped[str] = mapped_column(String(16), nullable=False, default="original")
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    # "local" for files verified against the message source; "cdn" for vendor
+    # CDN bytes that could not be matched to the message's original hash.
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="local", server_default=text("'local'")
+    )
     error_summary: Mapped[str | None] = mapped_column(String(500))
     recovery_hint: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(

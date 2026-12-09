@@ -59,11 +59,15 @@ export type MediaStatus =
   | "unsupported_format"
   | "too_large";
 
+/** `cdn` marks archived bytes fetched from the vendor CDN instead of the original. */
+export type MediaSource = "local" | "cdn";
+
 export interface MessageMedia {
   id: number;
   kind?: string;
   variant?: "original" | "thumbnail" | string;
   status: MediaStatus | string;
+  source?: MediaSource | string | null;
   mime_type?: string | null;
   size_bytes?: number | null;
   width?: number | null;

@@ -1,5 +1,6 @@
 import type { Message } from "./types";
 import { describeMediaStatus } from "./media";
+import { isMobileOfficeMessage } from "./mobileOffice";
 import { dayKey, formatDateLabel } from "./time";
 
 export interface ChatStatusRow {
@@ -83,7 +84,8 @@ function messageTimestamp(message: Message): number {
 }
 
 export function isSystemMessage(message: Message): boolean {
-  if (message.msg_type === "系统") return true;
+  if (message.msg_type === "系统" || message.msg_type === "system") return true;
+  if (isMobileOfficeMessage(message)) return false;
   const contentJson = asRecord(message.content_json) || {};
   // A structured 57 quote owns the message even if its copied body begins with
   // a system-looking marker; real system messages are handled above.

@@ -79,7 +79,7 @@ async function submit() {
           <Archive class="h-6 w-6" />
         </div>
         <div>
-          <div class="text-[16px] font-bold tracking-tight text-on-surface">微信归档</div>
+          <div class="text-[16px] font-bold tracking-tight text-on-surface">微信与中移办公归档</div>
           <div class="font-mono text-[11px] font-medium tracking-wide text-on-surface-variant">
             LOCAL-FIRST ARCHIVE WORKBENCH
           </div>
@@ -145,7 +145,7 @@ async function submit() {
             <Archive class="h-5 w-5" />
           </div>
           <div>
-            <div class="text-[17px] font-bold text-on-surface">微信归档</div>
+            <div class="text-[17px] font-bold text-on-surface">微信与中移办公归档</div>
             <div class="text-[12px] text-on-surface-variant">本地聊天归档工作台</div>
           </div>
         </div>

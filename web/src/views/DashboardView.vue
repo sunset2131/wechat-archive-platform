@@ -156,7 +156,7 @@ onMounted(load);
       <div>
         <h1 class="md-headline-md text-on-surface">归档总览</h1>
         <p class="md-body-sm mt-1 text-on-surface-variant">
-          实时掌握本地微信采集通道排程、消息归档增量与运行健康态势
+          实时掌握本地微信与中移办公采集通道排程、消息归档增量与运行健康态势
         </p>
       </div>
       <div class="flex items-center gap-2">
