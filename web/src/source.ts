@@ -22,8 +22,6 @@ export interface AccountSourceMeta {
   syncActionLabel: string;
   syncSuccessTitle: string;
   syncFailureTitle: string;
-  /** Mobile Office archives text only; image backfill and warm-up do not apply. */
-  supportsMediaTools: boolean;
 }
 
 const SOURCE_META: Record<AccountSourceType, AccountSourceMeta> = {
@@ -36,7 +34,6 @@ const SOURCE_META: Record<AccountSourceType, AccountSourceMeta> = {
     syncActionLabel: "同步联系人",
     syncSuccessTitle: "联系人与会话同步完成",
     syncFailureTitle: "同步联系人失败",
-    supportsMediaTools: true,
   },
   mobile_office: {
     id: "mobile_office",
@@ -47,7 +44,6 @@ const SOURCE_META: Record<AccountSourceType, AccountSourceMeta> = {
     syncActionLabel: "同步群聊",
     syncSuccessTitle: "群聊同步完成",
     syncFailureTitle: "同步群聊失败",
-    supportsMediaTools: false,
   },
 };
 
@@ -76,10 +72,6 @@ export function resolvedSourceLabel(value: ResolvedAccountSource): string {
   return value === null ? "来源未解析" : accountSourceMeta(value).label;
 }
 
-export function resolvedSourceSupportsMediaTools(value: ResolvedAccountSource): boolean {
-  return value !== null && sourceSupportsMediaTools(value);
-}
-
 export function accountSourceMeta(value: unknown): AccountSourceMeta {
   return SOURCE_META[normalizeAccountSource(value)];
 }
@@ -92,11 +84,12 @@ export function isMobileOfficeSource(value: unknown): boolean {
   return normalizeAccountSource(value) === "mobile_office";
 }
 
-export function sourceSupportsMediaTools(value: unknown): boolean {
-  // `null` is the explicit "account/source unresolved" sentinel. Legacy
-  // undefined/unknown values still degrade to the WeChat UI contract.
-  if (value === null) return false;
-  return accountSourceMeta(value).supportsMediaTools;
+export function sourceSupportsImageArchive(value: ResolvedAccountSource | undefined): boolean {
+  return value !== null;
+}
+
+export function sourceSupportsClientWarmup(value: ResolvedAccountSource | undefined): boolean {
+  return value !== null && normalizeAccountSource(value) === "wechat";
 }
 
 export function accountOptionLabel(

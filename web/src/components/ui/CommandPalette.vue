@@ -297,7 +297,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
             <span class="inline-flex items-center gap-1"><kbd class="md-kbd">↑↓</kbd> 移动</span>
             <span class="inline-flex items-center gap-1"><kbd class="md-kbd">↵</kbd> 执行</span>
           </div>
-          <span class="font-medium">微信归档 · 快捷面板</span>
+          <span class="font-medium">微信与中移办公归档 · 快捷面板</span>
         </div>
       </div>
     </div>

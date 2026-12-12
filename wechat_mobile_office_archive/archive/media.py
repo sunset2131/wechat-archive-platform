@@ -16,6 +16,7 @@ from ..collector.media import DecodeResult, decode_image, store_asset
 from .temp_media import TempImageCandidate, is_stable_candidate
 from ..config import get_settings
 from ..db.models import Account, MediaAsset, Message, MessageMedia
+from ..mobile_office.media import MobileOfficeMediaResult
 
 _MD5 = re.compile(r"^[0-9a-fA-F]{32}$")
 
@@ -78,6 +79,7 @@ def _upsert_reference(
     asset: MediaAsset | None = None,
     error_summary: str | None = None,
     recovery_hint: str | None = None,
+    source: str = "local",
     allow_downgrade: bool = False,
 ) -> MessageMedia:
     item = db.scalar(
@@ -96,6 +98,7 @@ def _upsert_reference(
         return item
     item.asset_id = asset.id if asset else None
     item.status = status
+    item.source = source
     item.error_summary = error_summary[:500] if error_summary else None
     item.recovery_hint = recovery_hint[:500] if recovery_hint else None
     try:
@@ -115,6 +118,7 @@ def _upsert_reference(
             return item
         item.asset_id = asset.id if asset else None
         item.status = status
+        item.source = source
         item.error_summary = error_summary[:500] if error_summary else None
         item.recovery_hint = recovery_hint[:500] if recovery_hint else None
         db.flush()
@@ -152,7 +156,9 @@ def _save_decoded(
         asset = db.scalar(select(MediaAsset).where(MediaAsset.sha256 == digest))
     if asset is None:
         raise RuntimeError("media asset could not be persisted")
-    _upsert_reference(db, message.id, variant, "available", asset=asset)
+    _upsert_reference(
+        db, message.id, variant, "available", asset=asset, source=result.source
+    )
     return asset
 
 
@@ -250,6 +256,43 @@ def process_message_image(
     return {result.status: 1}
 
 
+def save_mobile_office_image(
+    db: Session, message: Message, resolved: MobileOfficeMediaResult
+) -> dict[str, int]:
+    """Publish the verified variants after the worker has checked current access."""
+    try:
+        with db.begin_nested():
+            if resolved.thumbnail is not None:
+                _save_decoded(db, message, "thumbnail", resolved.thumbnail)
+            if resolved.original.status == "available":
+                _save_decoded(db, message, "original", resolved.original)
+                return {"available": 1}
+
+            has_thumbnail = resolved.thumbnail is not None or db.scalar(
+                select(MessageMedia.id).where(
+                    MessageMedia.message_id == message.id,
+                    MessageMedia.variant == "thumbnail",
+                    MessageMedia.status == "available",
+                    MessageMedia.asset_id.is_not(None),
+                )
+            ) is not None
+            original = _upsert_reference(
+                db, message.id, "original", "thumbnail_only" if has_thumbnail else resolved.original.status,
+                error_summary=resolved.original.error_summary,
+                recovery_hint="可在图片回填中重试原图",
+            )
+    except Exception:
+        # A persistent per-file error must not keep the automatic queue pointed
+        # at this message. Roll back the asset association savepoint, then make
+        # the failure visible and retryable with a generic diagnostic.
+        original = _upsert_reference(
+            db, message.id, "original", "decode_failed",
+            error_summary="图片已获取，但未能保存到归档存储",
+            recovery_hint="检查归档磁盘空间与媒体目录权限后重试",
+        )
+    return {original.status: 1}
+
+
 def process_temp_image_candidate(
     db: Session,
     account: Account,
@@ -311,6 +354,7 @@ def message_media_payloads(db: Session, message_ids: list[int]) -> dict[int, lis
             "kind": "image",
             "variant": media.variant,
             "status": media.status,
+            "source": media.source,
             "mime_type": asset.mime_type if asset else None,
             "size_bytes": asset.size_bytes if asset else None,
             "width": asset.width if asset else None,

@@ -64,6 +64,33 @@ def test_known_media_does_not_use_source_annex() -> None:
     assert "annex" not in message.content_json
 
 
+@pytest.mark.parametrize("content_type", ["image/jpeg", "image/png"])
+def test_archive_mobile_office_image_message(content_type):
+    raw = '{"hdFile":{"fileUrl":"https://example.test/private","localUrl":"private/path"}}'
+    message = MobileOfficeReader._message(_row(contentType=content_type, contentBuffer=raw))
+
+    assert (message.base_type, message.msg_type, message.content_text) == (3, "image", "[图片]")
+    assert message.content_raw == raw
+    assert message.content_json == {"source": "mobile_office", "content_type": content_type}
+
+
+@pytest.mark.parametrize(("content_type", "placeholder"), [
+    ("recalls", "[消息已撤回]"),
+    ("notify/groupmemberchangenotify", "[群成员变更]"),
+])
+def test_archive_mobile_office_system_events(content_type, placeholder):
+    message = MobileOfficeReader._message(_row(contentType=content_type, contentBuffer=b"\xff"))
+
+    assert (message.base_type, message.msg_type, message.content_text) == (10000, "system", placeholder)
+    assert message.content_json == {"source": "mobile_office", "content_type": content_type}
+
+
+def test_unknown_notification_is_not_a_member_change():
+    message = MobileOfficeReader._message(_row(contentType="notify/example"))
+    assert message.base_type == 0
+    assert message.msg_type == "unknown"
+
+
 def test_unknown_type_preserves_type_and_placeholder() -> None:
     message = MobileOfficeReader._message(_row(contentType="custom-card", contentBuffer="opaque"))
 

@@ -11,8 +11,7 @@ import {
 } from "lucide-vue-next";
 import type { MediaWarmupPlan } from "../types";
 import {
-  resolvedSourceLabel,
-  resolvedSourceSupportsMediaTools,
+  sourceSupportsClientWarmup,
   type ResolvedAccountSource,
 } from "../source";
 import {
@@ -68,8 +67,7 @@ const progress = computed(() => warmupProgress(job.value));
 const minutes = ref(15);
 const command = computed(() => walkCommand(props.walkConversation));
 const sourceUnresolved = computed(() => props.sourceType === null);
-const mediaToolsSupported = computed(() => resolvedSourceSupportsMediaTools(props.sourceType));
-const sourceLabel = computed(() => resolvedSourceLabel(props.sourceType));
+const warmupSupported = computed(() => sourceSupportsClientWarmup(props.sourceType));
 
 const progressTone = computed(() => {
   if (job.value?.status === "failed") return "danger" as const;
@@ -128,7 +126,7 @@ const updatedLabel = computed(() => {
     </div>
 
     <div
-      v-else-if="!mediaToolsSupported"
+      v-else-if="!warmupSupported"
       data-testid="media-warmup-unsupported"
       class="flex items-start gap-3 p-4 sm:p-5"
       role="note"
@@ -144,7 +142,7 @@ const updatedLabel = computed(() => {
           <StatusPill tone="neutral" label="移动办公不可用" size="xs" />
         </div>
         <p class="md-body-sm mt-0.5 text-on-surface-variant">
-          {{ sourceLabel }}来源仅归档文本和消息类型占位，不提供客户端图片补采或微信查看器走查。
+          移动办公图片可使用历史图片回填。客户端补采与查看器走查适用于微信。
         </p>
       </div>
     </div>

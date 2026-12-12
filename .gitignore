@@ -6,6 +6,8 @@ __pycache__/
 *.egg
 .artifacts/
 .runtime/
+/build/
+/dist/
 .venv/
 .venv311/
 venv/

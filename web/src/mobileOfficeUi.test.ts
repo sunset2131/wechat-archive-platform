@@ -12,12 +12,15 @@ import {
 } from "vue";
 import { renderToString } from "@vue/server-renderer";
 import ChannelMediaBackfillCard from "./components/ChannelMediaBackfillCard.vue";
+import ChatMediaCard from "./components/ChatMediaCard.vue";
 import ChatMessageBody from "./components/ChatMessageBody.vue";
 import ChatReader from "./components/ChatReader.vue";
+import ImageLightbox from "./components/ImageLightbox.vue";
 import MediaWarmupCard from "./components/MediaWarmupCard.vue";
 import ChannelDetailView from "./views/ChannelDetailView.vue";
 import ChannelEditorView from "./views/ChannelEditorView.vue";
-import { classifyMessage } from "./chat";
+import { classifyMessage, isSystemMessage } from "./chat";
+import { resolveMessageMedia, type LightboxImageItem, type ResolvedImageMedia } from "./media";
 import { classifyMobileOfficeMessage } from "./mobileOffice";
 import {
   accountSourceMeta,
@@ -25,9 +28,9 @@ import {
   metadataSyncDetail,
   normalizeAccountSource,
   resolvedSourceLabel,
-  resolvedSourceSupportsMediaTools,
   resolveAccountSource,
-  sourceSupportsMediaTools,
+  sourceSupportsClientWarmup,
+  sourceSupportsImageArchive,
 } from "./source";
 import type {
   Account,
@@ -270,14 +273,17 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
   };
 }
 
-async function renderSsr(vnodeFactory: () => ReturnType<typeof h>): Promise<string> {
+async function renderSsr(
+  vnodeFactory: () => ReturnType<typeof h>,
+  context?: { teleports?: Record<string, string> },
+): Promise<string> {
   const router = makeTestRouter();
   await router.push("/");
   await router.isReady();
   const app = createSSRApp({ render: vnodeFactory });
   app.use(createPinia());
   app.use(router);
-  return renderToString(app);
+  return renderToString(app, context);
 }
 
 describe("account source labels and metadata sync copy", () => {
@@ -286,7 +292,8 @@ describe("account source labels and metadata sync copy", () => {
     expect(normalizeAccountSource("wechat")).toBe("wechat");
     expect(normalizeAccountSource("future_source")).toBe("wechat");
     expect(normalizeAccountSource("mobile_office")).toBe("mobile_office");
-    expect(sourceSupportsMediaTools(undefined)).toBe(true);
+    expect(sourceSupportsImageArchive(undefined)).toBe(true);
+    expect(sourceSupportsClientWarmup(undefined)).toBe(true);
   });
 
   it("exposes accessible source labels and source-aware sync actions", () => {
@@ -294,13 +301,11 @@ describe("account source labels and metadata sync copy", () => {
       label: "微信",
       accountLabel: "微信账号",
       syncActionLabel: "同步联系人",
-      supportsMediaTools: true,
     });
     expect(accountSourceMeta("mobile_office")).toMatchObject({
       label: "移动办公",
       accountLabel: "移动办公账号",
       syncActionLabel: "同步群聊",
-      supportsMediaTools: false,
     });
   });
 
@@ -310,10 +315,12 @@ describe("account source labels and metadata sync copy", () => {
     expect(resolveAccountSource({ source_type: undefined })).toBe("wechat");
     expect(resolvedSourceLabel(null)).toBe("来源未解析");
     expect(resolvedSourceLabel("wechat")).toBe("微信");
-    expect(resolvedSourceSupportsMediaTools(null)).toBe(false);
-    expect(sourceSupportsMediaTools(null)).toBe(false);
-    expect(resolvedSourceSupportsMediaTools("wechat")).toBe(true);
-    expect(resolvedSourceSupportsMediaTools("mobile_office")).toBe(false);
+    expect(sourceSupportsImageArchive(null)).toBe(false);
+    expect(sourceSupportsClientWarmup(null)).toBe(false);
+    expect(sourceSupportsImageArchive("wechat")).toBe(true);
+    expect(sourceSupportsImageArchive("mobile_office")).toBe(true);
+    expect(sourceSupportsClientWarmup("wechat")).toBe(true);
+    expect(sourceSupportsClientWarmup("mobile_office")).toBe(false);
   });
 
   it("groups accounts by source in a stable order for the native select", () => {
@@ -355,9 +362,9 @@ describe("mobile office message rendering", () => {
     expect(classified.body).toBe(message.content_text);
   });
 
-  it("classifies media content types as non-clickable type placeholders", () => {
+  it("classifies image MIME types and unsupported attachment placeholders", () => {
     const image = classifyMobileOfficeMessage(
-      makeMobileOfficeMessage({ id: 2, content_type: "image", content_text: "[图片]" }),
+      makeMobileOfficeMessage({ id: 2, content_type: "image/jpeg", content_text: "[图片]" }),
     );
     expect(image).toMatchObject({ kind: "image", tag: "图片", body: "[图片]" });
 
@@ -372,6 +379,22 @@ describe("mobile office message rendering", () => {
     expect(unknown.kind).toBe("unknown");
     expect(unknown.tag).toBe("移动办公消息");
     expect(unknown.body).toBe("[移动办公消息：poll]");
+  });
+
+  it.each([
+    ["recalls", "[消息已撤回]"],
+    ["notify/groupmemberchangenotify", "[群成员变更]"],
+  ])("renders a normalized %s event as a system message", (contentType, content) => {
+    const message = makeMessage({
+      id: 8,
+      msg_type: "system",
+      content_json: { source: "mobile_office", content_type: contentType },
+      content_text: content,
+    });
+    expect(isSystemMessage(message)).toBe(true);
+    expect(classifyMobileOfficeMessage(message)).toMatchObject({ kind: "system", body: content });
+    const plainText = makeMobileOfficeMessage({ id: 9, content_type: "text", content_text: "[系统] 只是文字" });
+    expect(isSystemMessage(plainText)).toBe(false);
   });
 
   it("does not change WeChat image classification", () => {
@@ -401,28 +424,27 @@ describe("mobile office message rendering", () => {
     expect(textHtml).not.toContain("<img");
     expect(textHtml).not.toContain("<button");
 
-    const imageHtml = await renderSsr(() =>
+    const voiceHtml = await renderSsr(() =>
       h(ChatMessageBody, {
         classified: classifyMobileOfficeMessage(
-          makeMobileOfficeMessage({ id: 7, content_type: "image", content_text: "[图片]" }),
+          makeMobileOfficeMessage({ id: 7, content_type: "audio", content_text: "[语音]" }),
         ),
         isSelf: false,
         sourceType: "mobile_office",
       }),
     );
-    expect(imageHtml).toContain('data-testid="mobile-office-message-placeholder"');
-    expect(imageHtml).toContain("移动办公消息类型：图片");
-    expect(imageHtml).toContain("占位");
-    expect(imageHtml).toContain("[图片]");
-    expect(imageHtml).not.toContain("<img");
-    expect(imageHtml).not.toContain("<button");
-    expect(imageHtml).not.toContain("历史图片未归档");
-    expect(imageHtml).not.toContain("m3-media-card");
+    expect(voiceHtml).toContain('data-testid="mobile-office-message-placeholder"');
+    expect(voiceHtml).toContain("移动办公消息类型：语音");
+    expect(voiceHtml).toContain("占位");
+    expect(voiceHtml).toContain("[语音]");
+    expect(voiceHtml).not.toContain("<img");
+    expect(voiceHtml).not.toContain("<button");
+    expect(voiceHtml).not.toContain("m3-media-card");
   });
 });
 
 describe("source-aware media control cards", () => {
-  it("disables backfill and warmup affordances for mobile office", async () => {
+  it("enables Mobile Office backfill and keeps client warmup WeChat-only", async () => {
     const backfillHtml = await renderSsr(() =>
       h(ChannelMediaBackfillCard, {
         channelName: "移动办公群",
@@ -430,10 +452,9 @@ describe("source-aware media control cards", () => {
         sourceType: "mobile_office",
       }),
     );
-    expect(backfillHtml).toContain('data-testid="media-backfill-unsupported"');
-    expect(backfillHtml).toContain("移动办公不可用");
-    expect(backfillHtml).not.toContain("开始回填");
-    expect(backfillHtml).not.toContain("刷新回填进度");
+    expect(backfillHtml).toContain("开始回填");
+    expect(backfillHtml).toContain("刷新回填进度");
+    expect(backfillHtml).toContain("本机缺少可用原图时尝试从移动办公下载");
 
     const warmupHtml = await renderSsr(() =>
       h(MediaWarmupCard, {
@@ -668,24 +689,43 @@ describe("mobile office channel UI integration", () => {
     }
   });
 
-  it("keeps mobile office reader free of media cards and lightbox items", async () => {
+  it("previews archived originals and labels thumbnail-only Mobile Office images", async () => {
     const imageMessage = makeMessage({
       id: 10,
       msg_type: "image",
       content_text: "[图片]",
-      content_json: { source: "mobile_office", content_type: "image" },
+      content_json: { source: "mobile_office", content_type: "image/jpeg" },
       media: [
         {
           id: 501,
           kind: "image",
           variant: "original",
           status: "available",
-          url: "/api/v1/media/501",
+          url: "/api/v1/channels/7/media/501",
+          thumbnail_url: "/api/v1/channels/7/media/502",
         },
       ],
     });
+    const thumbnailMessage = makeMessage({
+      id: 11,
+      msg_type: "image",
+      content_text: "[图片]",
+      content_json: { source: "mobile_office", content_type: "image/png" },
+      media: [{
+        id: 503,
+        kind: "image",
+        variant: "thumbnail",
+        status: "available",
+        url: "/api/v1/channels/7/media/503",
+      }],
+    });
+    const untrustedMessage = makeMessage({
+      ...imageMessage,
+      id: 12,
+      media: [{ id: 504, status: "available", url: "https://d.andfx.net/example" }],
+    });
     const page: MessagePage = {
-      messages: [imageMessage],
+      messages: [imageMessage, thumbnailMessage, untrustedMessage],
       has_more: false,
       next_before_id: null,
       next_before_time: null,
@@ -695,8 +735,10 @@ describe("mobile office channel UI integration", () => {
     interface ReaderState {
       [key: string]: unknown;
       messages: Message[];
-      lightboxItems: unknown[];
-      messageMedia: (message: Message) => unknown[];
+      lightboxItems: LightboxImageItem[];
+      lightboxActiveKey: string | null;
+      openLightbox: (key: string) => void;
+      messageMedia: (message: Message) => ResolvedImageMedia[];
     }
 
     const mobileReader = await mountSetupComponent<ReaderState>(
@@ -709,10 +751,27 @@ describe("mobile office channel UI integration", () => {
       }),
     );
     try {
-      await vi.waitFor(() => expect(mobileReader.state.messages).toHaveLength(1));
+      await vi.waitFor(() => expect(mobileReader.state.messages).toHaveLength(3));
       await flushMicrotasks();
-      expect(mobileReader.state.lightboxItems).toHaveLength(0);
-      expect(mobileReader.state.messageMedia(mobileReader.state.messages[0])).toHaveLength(0);
+      const { lightboxItems, messageMedia } = mobileReader.state;
+      expect(lightboxItems).toMatchObject([
+        { src: "/api/v1/channels/7/media/501", isThumbnailFallback: false },
+        { src: "/api/v1/channels/7/media/503", isThumbnailFallback: true, statusLabel: "仅缩略图" },
+      ]);
+      expect(messageMedia(imageMessage)[0].displayUrl).toBe("/api/v1/channels/7/media/502");
+      expect(messageMedia(untrustedMessage)[0].displayUrl).toBeNull();
+      mobileReader.state.openLightbox(lightboxItems[0].key);
+      expect(mobileReader.state.lightboxActiveKey).toBe(lightboxItems[0].key);
+
+      const thumbnailHtml = await renderSsr(() => h(ChatMediaCard, {
+        items: messageMedia(thumbnailMessage),
+        sourceType: "mobile_office",
+        senderName: "测试人员",
+        isSelf: false,
+      }));
+      expect(thumbnailHtml).toContain('src="/api/v1/channels/7/media/503"');
+      expect(thumbnailHtml).toContain("仅缩略图");
+      expect(thumbnailHtml).not.toContain("微信客户端");
     } finally {
       mobileReader.unmount();
     }
@@ -727,12 +786,87 @@ describe("mobile office channel UI integration", () => {
       }),
     );
     try {
-      await vi.waitFor(() => expect(wechatReader.state.messages).toHaveLength(1));
+      await vi.waitFor(() => expect(wechatReader.state.messages).toHaveLength(3));
       await flushMicrotasks();
-      expect(wechatReader.state.lightboxItems).toHaveLength(1);
-      expect(wechatReader.state.messageMedia(wechatReader.state.messages[0])).toHaveLength(1);
+      expect(wechatReader.state.lightboxItems).toHaveLength(2);
+      expect(wechatReader.state.messageMedia(imageMessage)).toHaveLength(1);
     } finally {
       wechatReader.unmount();
+    }
+  });
+
+  it("labels CDN-fetched originals as non-original on media cards and in the lightbox", async () => {
+    const [resolved] = resolveMessageMedia(
+      {
+        id: 33,
+        media: [
+          {
+            id: 601,
+            kind: "image",
+            variant: "original",
+            status: "available",
+            source: "cdn",
+            mime_type: "image/png",
+            size_bytes: 512,
+            width: 2,
+            height: 2,
+            url: "/api/v1/channels/7/media/601",
+          },
+        ],
+      },
+      "mobile_office",
+    );
+    expect(resolved.isNonOriginal).toBe(true);
+
+    const cardHtml = await renderSsr(() =>
+      h(ChatMediaCard, {
+        items: [resolved],
+        sourceType: "mobile_office",
+        senderName: "测试人员",
+        isSelf: false,
+      }),
+    );
+    expect(cardHtml).toContain("非原图");
+
+    const teleports: Record<string, string> = {};
+    vi.stubGlobal("document", { body: { style: {} }, activeElement: null });
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal("HTMLElement", class {});
+    try {
+      await renderSsr(
+        () =>
+          h(ImageLightbox, {
+            open: true,
+            items: [
+              {
+                key: resolved.key,
+                mediaId: resolved.id,
+                messageId: 33,
+                src: resolved.previewUrl || "",
+                senderName: "测试人员",
+                createTime: "2026-12-06T10:00:00Z",
+                status: resolved.status,
+                statusLabel: resolved.info.label,
+                statusTone: resolved.info.tone,
+                isThumbnailFallback: resolved.isThumbnailFallback,
+                isNonOriginal: resolved.isNonOriginal,
+                recoveryHint: resolved.recoveryHint,
+                errorSummary: resolved.errorSummary,
+                mimeType: resolved.mimeType,
+                sizeBytes: resolved.sizeBytes,
+                width: resolved.width,
+                height: resolved.height,
+                caption: "",
+              },
+            ],
+            activeKey: resolved.key,
+            timezone: "Asia/Shanghai",
+          }),
+        { teleports },
+      );
+      expect(teleports.body || "").toContain("非原图");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -853,14 +987,15 @@ describe("mobile office channel UI integration", () => {
     };
   }
 
-  it("hides and never requests mobile office backfill/warmup operations", async () => {
+  it("loads Mobile Office backfill controls without requesting client warmup", async () => {
     const requested: string[] = [];
     vi.stubGlobal("fetch", vi.fn(detailFetch(mobileOfficeAccount, requested)));
 
     const mounted = await mountSetupComponent<{
       loading: boolean;
       tab: "chats" | "runs" | "access";
-      mediaToolsSupported: boolean;
+      backfillSupported: boolean;
+      warmupSupported: boolean;
       channelSource: string;
       channelSourceMeta: { label: string };
     }>(ChannelDetailView, () => ({}), "/channels/7");
@@ -871,19 +1006,18 @@ describe("mobile office channel UI integration", () => {
 
       expect(mounted.state.channelSource).toBe("mobile_office");
       expect(mounted.state.channelSourceMeta.label).toBe("移动办公");
-      expect(mounted.state.mediaToolsSupported).toBe(false);
-      expect(requested.some((item) => item.includes("/media-backfill"))).toBe(false);
+      expect(mounted.state.backfillSupported).toBe(true);
+      expect(mounted.state.warmupSupported).toBe(false);
+      expect(requested.some((item) => item.includes("/media-backfill"))).toBe(true);
       expect(requested.some((item) => item.includes("/media-warmup"))).toBe(false);
 
       const html = mounted.renderHtml();
       expect(html).toContain('data-testid="channel-source-badge"');
       expect(html).toContain("移动办公");
-      expect(html).not.toContain("图片回填");
+      expect(html).toContain("图片回填");
 
       mounted.state.tab = "runs";
       await flushMicrotasks();
-      // Child cards are tested directly above; this guards that the runs pane
-      // still renders and the parent never offers media actions.
       const runsHtml = mounted.renderHtml();
       expect(runsHtml).toContain("最近运行（0）");
       expect(runsHtml).not.toContain("开始回填");
@@ -936,7 +1070,8 @@ describe("mobile office channel UI integration", () => {
     const mounted = await mountSetupComponent<{
       loading: boolean;
       tab: "chats" | "runs" | "access";
-      mediaToolsSupported: boolean;
+      backfillSupported: boolean;
+      warmupSupported: boolean;
       channelSource: string | null;
       channelSourceMeta: { label: string } | null;
       channelSourceLabel: string;
@@ -951,7 +1086,8 @@ describe("mobile office channel UI integration", () => {
       expect(mounted.state.channelSourceMeta).toBeNull();
       expect(mounted.state.channelSourceLabel).toBe("来源未解析");
       expect(mounted.state.sourceUnresolved).toBe(true);
-      expect(mounted.state.mediaToolsSupported).toBe(false);
+      expect(mounted.state.backfillSupported).toBe(false);
+      expect(mounted.state.warmupSupported).toBe(false);
       expect(requested).toContain("GET /api/v1/accounts");
       expect(requested.some((item) => item.includes("/media-backfill"))).toBe(false);
       expect(requested.some((item) => item.includes("/media-warmup"))).toBe(false);
@@ -986,7 +1122,8 @@ describe("mobile office channel UI integration", () => {
     const mounted = await mountSetupComponent<{
       loading: boolean;
       tab: "chats" | "runs" | "access";
-      mediaToolsSupported: boolean;
+      backfillSupported: boolean;
+      warmupSupported: boolean;
       channelSource: string | null;
       sourceUnresolved: boolean;
     }>(ChannelDetailView, () => ({}), "/channels/7");
@@ -997,7 +1134,8 @@ describe("mobile office channel UI integration", () => {
 
       expect(mounted.state.channelSource).toBeNull();
       expect(mounted.state.sourceUnresolved).toBe(true);
-      expect(mounted.state.mediaToolsSupported).toBe(false);
+      expect(mounted.state.backfillSupported).toBe(false);
+      expect(mounted.state.warmupSupported).toBe(false);
       expect(requested.some((item) => item.includes("/media-backfill"))).toBe(false);
       expect(requested.some((item) => item.includes("/media-warmup"))).toBe(false);
 
@@ -1023,7 +1161,8 @@ describe("mobile office channel UI integration", () => {
     const mounted = await mountSetupComponent<{
       loading: boolean;
       tab: "chats" | "runs" | "access";
-      mediaToolsSupported: boolean;
+      backfillSupported: boolean;
+      warmupSupported: boolean;
       channelSource: string;
     }>(ChannelDetailView, () => ({}), "/channels/7");
 
@@ -1032,7 +1171,8 @@ describe("mobile office channel UI integration", () => {
       await flushMicrotasks();
 
       expect(mounted.state.channelSource).toBe("wechat");
-      expect(mounted.state.mediaToolsSupported).toBe(true);
+      expect(mounted.state.backfillSupported).toBe(true);
+      expect(mounted.state.warmupSupported).toBe(true);
       expect(requested.some((item) => item.includes("/media-backfill"))).toBe(true);
       expect(requested.some((item) => item.includes("/media-warmup"))).toBe(true);
 

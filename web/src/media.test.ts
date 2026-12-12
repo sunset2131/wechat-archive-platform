@@ -94,6 +94,51 @@ describe("media status metadata and resolution", () => {
     });
   });
 
+  it("flags CDN-fetched originals as non-original while local originals stay original", () => {
+    const [cdn] = resolveMessageMedia(
+      makeMessage({
+        media: [
+          {
+            id: 31,
+            variant: "original",
+            status: "available",
+            source: "cdn",
+            url: "/api/v1/channels/1/media/31",
+          },
+        ],
+      }),
+    );
+    const [local] = resolveMessageMedia(
+      makeMessage({
+        media: [
+          {
+            id: 32,
+            variant: "original",
+            status: "available",
+            source: "local",
+            url: "/api/v1/channels/1/media/32",
+          },
+        ],
+      }),
+    );
+    const [unspecified] = resolveMessageMedia(
+      makeMessage({
+        media: [
+          {
+            id: 33,
+            variant: "original",
+            status: "available",
+            url: "/api/v1/channels/1/media/33",
+          },
+        ],
+      }),
+    );
+
+    expect(cdn.isNonOriginal).toBe(true);
+    expect(local.isNonOriginal).toBe(false);
+    expect(unspecified.isNonOriginal).toBe(false);
+  });
+
   it("merges separate original + thumbnail variant entries cleanly for needs_ffmpeg fallback", () => {
     const resolved = resolveMessageMedia(
       makeMessage({
@@ -175,6 +220,18 @@ describe("media status metadata and resolution", () => {
     expect(resolved[0].recoveryHint).toBe("超过 50 MiB 上限");
   });
 
+  it("uses Mobile Office backfill guidance for a missing original", () => {
+    const message = makeMessage({
+      media: [{ id: 22, variant: "original", status: "not_downloaded", url: null }],
+    });
+    const [mobile] = resolveMessageMedia(message, "mobile_office");
+    const [wechat] = resolveMessageMedia(message, "wechat");
+    expect(mobile.info.label).toBe("原图未归档");
+    expect(mobile.recoveryHint).toContain("图片回填");
+    expect(mobile.recoveryHint).not.toContain("微信客户端");
+    expect(wechat.recoveryHint).toContain("微信客户端");
+  });
+
   it("returns empty list for legacy messages with missing or empty media", () => {
     expect(resolveMessageMedia(makeMessage({ media: undefined }))).toEqual([]);
     expect(resolveMessageMedia(makeMessage({ media: [] }))).toEqual([]);
@@ -211,6 +268,8 @@ describe("sizing and formatting helpers", () => {
     expect(estimateMessageRowHeight(imgMsg, false)).toBeGreaterThan(
       estimateMessageRowHeight(textMsg, false),
     );
+    expect(estimateMessageRowHeight(makeMessage({ msg_type: "image", content_text: "" }), false))
+      .toBeGreaterThan(estimateMessageRowHeight(textMsg, false));
   });
 });
 

@@ -77,7 +77,7 @@ jobs:
             --hidden-import=zstandard `
             --exclude-module=wechat_cli.keys.scanner_macos `
             --exclude-module=wechat_cli.keys.scanner_linux `
-            entry.py
+            scripts/entrypoints/entry.py
 
       - name: Build with PyInstaller (macOS/Linux)
         if: matrix.platform != 'windows'
@@ -113,16 +113,36 @@ jobs:
             --hidden-import=Crypto.Cipher.AES \
             --hidden-import=zstandard \
             ${{ matrix.platform == 'macos' && '--exclude-module=wechat_cli.keys.scanner_windows --exclude-module=wechat_cli.keys.scanner_linux' || '--exclude-module=wechat_cli.keys.scanner_macos --exclude-module=wechat_cli.keys.scanner_windows' }} \
-            entry.py
+            scripts/entrypoints/entry.py
 
-      - name: Upload artifact
+      - name: Stage Unix release binary
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: mv dist/wechat-cli "dist/wechat-cli-${{ matrix.platform }}"
+
+      - name: Upload Unix artifact
+        if: matrix.platform != 'windows'
         uses: actions/upload-artifact@v4
         with:
           name: wechat-cli-${{ matrix.platform }}
-          path: |
-            dist/wechat-cli${{ matrix.ext }}
-            export-all-html.bat
-            export-daily-html.bat
+          path: dist/wechat-cli-${{ matrix.platform }}
+
+      - name: Stage Windows release bundle
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/package | Out-Null
+          Copy-Item dist/wechat-cli.exe dist/package/wechat-cli.exe
+          Copy-Item wechat-mobile-office-archive-dist/export-all-hidden.bat dist/package/
+          Copy-Item wechat-mobile-office-archive-dist/export-daily-hidden.bat dist/package/
+          Compress-Archive -Path dist/package/* -DestinationPath dist/wechat-cli-windows.zip -Force
+
+      - name: Upload Windows artifact
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wechat-cli-windows
+          path: dist/wechat-cli-windows.zip
 
   release:
     needs: build

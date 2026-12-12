@@ -207,6 +207,7 @@ class MessageMediaOut(BaseModel):
     kind: str = "image"
     variant: str
     status: str
+    source: Literal["local", "cdn"] = "local"
     mime_type: str | None = None
     size_bytes: int | None = None
     width: int | None = None

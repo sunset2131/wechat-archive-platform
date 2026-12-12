@@ -57,7 +57,8 @@ import { isWarmupActive } from "../warmup";
 import {
   resolvedSourceLabel,
   resolvedSourceMeta,
-  resolvedSourceSupportsMediaTools,
+  sourceSupportsClientWarmup,
+  sourceSupportsImageArchive,
   resolveAccountSource,
 } from "../source";
 import { runStartDisplay, scheduleLast, scheduleNext } from "../time";
@@ -189,9 +190,8 @@ const channelSource = computed(() => resolveAccountSource(channelAccount.value))
 const channelSourceMeta = computed(() => resolvedSourceMeta(channelSource.value));
 const channelSourceLabel = computed(() => resolvedSourceLabel(channelSource.value));
 const sourceUnresolved = computed(() => channelSource.value === null);
-const mediaToolsSupported = computed(() =>
-  resolvedSourceSupportsMediaTools(channelSource.value),
-);
+const backfillSupported = computed(() => sourceSupportsImageArchive(channelSource.value));
+const warmupSupported = computed(() => sourceSupportsClientWarmup(channelSource.value));
 const mobileOfficeChannel = computed(() => channelSource.value === "mobile_office");
 const sourceListLabel = computed(() =>
   mobileOfficeChannel.value ? "群聊列表" : "会话列表",
@@ -315,7 +315,8 @@ function scheduleWarmupPoll(id: number, token: number) {
 }
 
 async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) {
-  if (!mediaToolsSupported.value) {
+  if (!warmupSupported.value) {
+    warmupToken += 1;
     warmupLoading.value = false;
     warmupError.value = "";
     warmupPlan.value = null;
@@ -365,7 +366,7 @@ async function loadWarmup(options: { silent?: boolean; groups?: boolean } = {}) 
 }
 
 async function startWarmup(mode: "sweep" | "watch", minutes: number) {
-  if (!mediaToolsSupported.value) return;
+  if (!warmupSupported.value) return;
   const target = channel.value;
   if (!target || warmupBusy.value) return;
   warmupBusy.value = true;
@@ -394,7 +395,7 @@ async function startWarmup(mode: "sweep" | "watch", minutes: number) {
 }
 
 async function stopWarmup() {
-  if (!mediaToolsSupported.value) return;
+  if (!warmupSupported.value) return;
   const target = channel.value;
   if (!target || warmupBusy.value) return;
   warmupBusy.value = true;
@@ -422,7 +423,8 @@ async function stopWarmup() {
 }
 
 async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } = {}) {
-  if (!mediaToolsSupported.value) {
+  if (!backfillSupported.value) {
+    backfillToken += 1;
     backfillLoading.value = false;
     backfillError.value = "";
     backfillJob.value = null;
@@ -468,7 +470,7 @@ async function loadBackfill(options: { silent?: boolean; autoExpand?: boolean } 
 }
 
 async function startBackfill(retryFailed = false) {
-  if (!mediaToolsSupported.value) return;
+  if (!backfillSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -496,7 +498,7 @@ async function startBackfill(retryFailed = false) {
 }
 
 async function pauseBackfill() {
-  if (!mediaToolsSupported.value) return;
+  if (!backfillSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -519,7 +521,7 @@ async function pauseBackfill() {
 }
 
 async function resumeBackfill() {
-  if (!mediaToolsSupported.value) return;
+  if (!backfillSupported.value) return;
   const target = channel.value;
   if (!target || backfillBusy.value) return;
   backfillBusy.value = true;
@@ -586,18 +588,8 @@ async function load() {
     if (!activeRun.value) {
       clearRunLogsAndInvalidate();
     }
-    if (mediaToolsSupported.value) {
-      void loadBackfill({ silent: true, autoExpand: true });
-      void loadWarmup();
-    } else {
-      stopBackfillPolling();
-      backfillJob.value = null;
-      backfillError.value = "";
-      backfillDrawerOpen.value = false;
-      stopWarmupPolling();
-      warmupPlan.value = null;
-      warmupError.value = "";
-    }
+    void loadBackfill({ silent: true, autoExpand: true });
+    void loadWarmup();
     void workspace.refreshChannels().catch(() => {});
   } catch (e) {
     if (token === detailToken && channelId.value === id) error.value = (e as Error).message;
@@ -1139,7 +1131,7 @@ onUnmounted(() => {
             </button>
 
             <button
-              v-if="mediaToolsSupported"
+              v-if="backfillSupported"
               type="button"
               class="md-btn-sm"
               :class="backfillDrawerOpen || backfillActive ? 'md-btn-tonal' : 'md-btn-subtle'"
@@ -1271,7 +1263,7 @@ onUnmounted(() => {
 
         <!-- Expandable Per-Channel Media Backfill Control Strip -->
         <Transition name="m3-panel-reveal" @before-leave="markElementInert" @enter="clearElementInert">
-          <div v-if="mediaToolsSupported && showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
+          <div v-if="backfillSupported && showToolbarBackfillStrip && tab !== 'runs'" class="mt-3">
             <ChannelMediaBackfillCard
               :channel-name="channel.name"
               :job="backfillJob"

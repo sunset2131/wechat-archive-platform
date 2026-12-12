@@ -1,5 +1,5 @@
 import type { SemanticTone } from "./api";
-import type { MediaBackfillJob, MediaStatus, Message, MessageMedia } from "./types";
+import type { AccountSourceType, MediaBackfillJob, MediaStatus, Message, MessageMedia } from "./types";
 
 export type MediaStatusIconKey =
   | "image"
@@ -30,6 +30,8 @@ export interface ResolvedImageMedia {
   displayUrl: string | null;
   previewUrl: string | null;
   isThumbnailFallback: boolean;
+  /** Archived bytes came from the vendor CDN, not the message's original file. */
+  isNonOriginal: boolean;
   mimeType: string | null;
   sizeBytes: number | null;
   width: number | null;
@@ -51,6 +53,7 @@ export interface LightboxImageItem {
   statusLabel: string;
   statusTone: SemanticTone;
   isThumbnailFallback: boolean;
+  isNonOriginal: boolean;
   recoveryHint: string;
   errorSummary: string | null;
   mimeType: string | null;
@@ -178,7 +181,10 @@ export function formatByteSize(bytes: number | null | undefined): string {
  * 1) A single record carrying `url` + optional `thumbnail_url`
  * 2) Separate `variant: "original"` and `variant: "thumbnail"` records for the same image
  */
-export function resolveMessageMedia(message: Pick<Message, "id" | "media">): ResolvedImageMedia[] {
+export function resolveMessageMedia(
+  message: Pick<Message, "id" | "media">,
+  sourceType: AccountSourceType = "wechat",
+): ResolvedImageMedia[] {
   const rawList = Array.isArray(message.media) ? message.media : [];
   if (!rawList.length) return [];
 
@@ -194,7 +200,7 @@ export function resolveMessageMedia(message: Pick<Message, "id" | "media">): Res
   if (originals.length === 1 && thumbnails.length >= 1) {
     const primary = originals[0];
     const thumb = thumbnails.find((t) => sanitizeSameOriginMediaUrl(t.url || t.thumbnail_url));
-    return [toResolvedItem(message.id, primary, thumb)];
+    return [toResolvedItem(message.id, primary, sourceType, thumb)];
   }
 
   // If only thumbnail records exist (no original record), surface them explicitly
@@ -206,20 +212,28 @@ export function resolveMessageMedia(message: Pick<Message, "id" | "media">): Res
         status: thumb.status === "available" ? "thumbnail_only" : thumb.status,
         thumbnail_url: thumb.thumbnail_url || thumb.url,
       };
-      return toResolvedItem(message.id, normalized);
+      return toResolvedItem(message.id, normalized, sourceType);
     });
   }
 
-  return originals.map((item, idx) => toResolvedItem(message.id, item, thumbnails[idx]));
+  return originals.map((item, idx) => toResolvedItem(message.id, item, sourceType, thumbnails[idx]));
 }
 
 function toResolvedItem(
   messageId: number,
   primary: MessageMedia,
+  sourceType: AccountSourceType,
   pairedThumb?: MessageMedia,
 ): ResolvedImageMedia {
   const status = (primary.status || "").trim() || "decode_failed";
-  const info = describeMediaStatus(status);
+  let info = describeMediaStatus(status);
+  if (sourceType === "mobile_office" && (status === "not_downloaded" || status === "thumbnail_only")) {
+    info = {
+      ...info,
+      label: status === "not_downloaded" ? "原图未归档" : info.label,
+      defaultHint: "可通过「图片回填」重试补齐原图。",
+    };
+  }
   const directUrl = sanitizeSameOriginMediaUrl(primary.url);
   const explicitThumbUrl =
     sanitizeSameOriginMediaUrl(primary.thumbnail_url) ||
@@ -227,6 +241,7 @@ function toResolvedItem(
     sanitizeSameOriginMediaUrl(pairedThumb?.thumbnail_url);
 
   const isAvailableOriginal = status === "available" && Boolean(directUrl);
+  const isNonOriginal = isAvailableOriginal && primary.source === "cdn";
   const isThumbnailVariant = primary.variant === "thumbnail" || status === "thumbnail_only";
 
   let displayUrl: string | null = null;
@@ -271,6 +286,7 @@ function toResolvedItem(
     displayUrl,
     previewUrl,
     isThumbnailFallback,
+    isNonOriginal,
     mimeType: primary.mime_type || (isThumbnailFallback ? pairedThumb?.mime_type || null : null),
     sizeBytes: primary.size_bytes ?? (isThumbnailFallback ? pairedThumb?.size_bytes ?? null : null),
     width,
@@ -309,8 +325,6 @@ export function estimateMessageRowHeight(
   grouped: boolean,
   options: { plainText?: boolean } = {},
 ): number {
-  // Mobile Office messages are plain text/type placeholders: no image frame or
-  // legacy WeChat image card is rendered, so use the regular text estimate.
   if (options.plainText) return grouped ? 54 : 84;
   const resolved = resolveMessageMedia(message);
   if (resolved.length > 0) {
@@ -324,6 +338,7 @@ export function estimateMessageRowHeight(
     return (grouped ? 28 : 56) + mediaHeight;
   }
   if (
+    message.msg_type === "image" ||
     (message.msg_type || "").includes("图片") ||
     (message.content_text || "").trim().startsWith("[图片]")
   ) {

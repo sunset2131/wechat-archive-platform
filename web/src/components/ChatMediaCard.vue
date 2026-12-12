@@ -13,6 +13,7 @@ import {
   Wrench,
 } from "lucide-vue-next";
 import StatusPill from "./ui/StatusPill.vue";
+import type { AccountSourceType } from "../types";
 import {
   computeMediaFrameSize,
   formatByteSize,
@@ -27,10 +28,12 @@ const props = withDefaults(
     senderName: string;
     isSelf: boolean;
     caption?: string;
+    sourceType?: AccountSourceType;
   }>(),
   {
     legacyImage: false,
     caption: "",
+    sourceType: "wechat",
   },
 );
 
@@ -42,10 +45,10 @@ const loadState = reactive<Record<string, "loading" | "loaded" | "error">>({});
 const retryNonce = reactive<Record<string, number>>({});
 
 watch(
-  () => props.items.map((item) => `${item.key}:${item.displayUrl || ""}`).join("|"),
-  () => {
-    for (const key of Object.keys(loadState)) {
-      if (!props.items.some((item) => item.key === key)) {
+  () => new Map(props.items.map((item) => [item.key, item.displayUrl])),
+  (sources, previous) => {
+    for (const [key, url] of previous) {
+      if (sources.get(key) !== url || !sources.has(key)) {
         delete loadState[key];
         delete retryNonce[key];
       }
@@ -179,7 +182,7 @@ function toneIconClass(tone: string) {
             type="button"
             class="m3-media-trigger relative block max-w-full cursor-pointer overflow-hidden bg-surface-container text-left outline-none"
             :style="frameStyle(item)"
-            :aria-label="`预览图片：${senderName}，${item.info.label}`"
+            :aria-label="`预览图片：${senderName}，${item.isNonOriginal ? '非原图，' : ''}${item.info.label}`"
             @click="emit('openPreview', item.key)"
           >
             <div
@@ -219,6 +222,15 @@ function toneIconClass(tone: string) {
             >
               <Maximize2 class="h-3.5 w-3.5 shrink-0" />
               <span v-if="showPreviewLabel(item)">预览</span>
+            </span>
+
+            <!-- Non-Original Corner Badge (M3 Informational Container Role) -->
+            <span
+              v-if="item.isNonOriginal && !item.isThumbnailFallback"
+              class="pointer-events-none absolute left-2 top-2 rounded-full bg-info-container/95 px-2.5 py-0.5 text-[10.5px] font-semibold leading-snug text-on-info-container shadow-m3-1 ring-1 ring-info/25"
+              aria-hidden="true"
+            >
+              非原图
             </span>
 
             <!-- Thumbnail Fallback Corner Badge (M3 Semantic Container Role) -->
@@ -320,7 +332,9 @@ function toneIconClass(tone: string) {
         <div class="min-w-0 flex-1 space-y-1">
           <div class="text-[12.5px] font-bold text-on-surface">历史图片未归档</div>
           <p class="text-[11.5px] leading-relaxed text-on-surface-variant">
-            该消息暂无图片媒体记录，可在上方工具栏启动「图片回填」尝试从本机补齐。
+            {{ sourceType === "mobile_office"
+              ? "可在上方工具栏启动「图片回填」，尝试补齐该消息的原图。"
+              : "该消息暂无图片媒体记录，可在上方工具栏启动「图片回填」尝试从本机补齐。" }}
           </p>
         </div>
       </div>

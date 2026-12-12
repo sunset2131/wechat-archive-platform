@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError
 
 from ..archive.media import message_media_payloads, resolve_asset_path
 from ..config import get_settings
-from ..db.models import Account, Channel, ChannelSource, MediaAsset, Message, MessageMedia
+from ..db.models import Channel, ChannelSource, MediaAsset, Message, MessageMedia
 from ..db.session import session_scope
 from ..logging import get_logger
 from ..security import hash_token
@@ -213,14 +213,6 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                     return
                 media_match = re.fullmatch(r"/v1/media/(\d+)", parsed.path)
                 if media_match:
-                    source_type = db.scalar(
-                        select(Account.source_type)
-                        .join(Channel, Channel.account_id == Account.id)
-                        .where(Channel.id == self.channel_id)
-                    )
-                    if source_type == "mobile_office":
-                        self._send(409, {"detail": "media operations are unavailable for Mobile Office sources"})
-                        return
                     prepare_regex_query(db, channel_id=self.channel_id)
                     media_id = int(media_match.group(1))
                     asset = db.execute(

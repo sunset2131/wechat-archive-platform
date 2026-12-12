@@ -10,21 +10,20 @@ interface MobileOfficeTypeMeta {
 
 const TEXT_META: MobileOfficeTypeMeta = { kind: "text", label: null, placeholder: "" };
 
-/**
- * Mobile Office `contentType` values come from the desktop client. The
- * backend archives text verbatim and every other known type as a fixed
- * placeholder, so this table only controls the non-clickable type chip.
- */
+const IMAGE_META: MobileOfficeTypeMeta = { kind: "image", label: "图片", placeholder: "[图片]" };
+
 const TYPE_META: Record<string, MobileOfficeTypeMeta> = {
   text: TEXT_META,
   funguide: TEXT_META,
   notice: TEXT_META,
   文本: TEXT_META,
-  image: { kind: "image", label: "图片", placeholder: "[图片]" },
-  img: { kind: "image", label: "图片", placeholder: "[图片]" },
-  picture: { kind: "image", label: "图片", placeholder: "[图片]" },
-  photo: { kind: "image", label: "图片", placeholder: "[图片]" },
-  图片: { kind: "image", label: "图片", placeholder: "[图片]" },
+  image: IMAGE_META,
+  "image/jpeg": IMAGE_META,
+  "image/png": IMAGE_META,
+  img: IMAGE_META,
+  picture: IMAGE_META,
+  photo: IMAGE_META,
+  图片: IMAGE_META,
   video: { kind: "video", label: "视频", placeholder: "[视频]" },
   视频: { kind: "video", label: "视频", placeholder: "[视频]" },
   audio: { kind: "voice", label: "语音", placeholder: "[语音]" },
@@ -79,9 +78,12 @@ export function describeMobileOfficeMessage(
 ): MobileOfficeMessageMeta {
   const contentType = readContentType(message);
   const msgType = (message.msg_type || "").trim().toLowerCase();
-  const key = contentType || msgType;
-  const known = TYPE_META[key] ?? TYPE_META[msgType];
-  if (known) return { contentType, ...known, isText: known.kind === "text" };
+  const known = [msgType === "system" || msgType === "image" ? msgType : "", contentType, msgType]
+    .find((key) => Object.hasOwn(TYPE_META, key));
+  if (known) {
+    const meta = TYPE_META[known];
+    return { contentType, ...meta, isText: meta.kind === "text" };
+  }
 
   const typeLabel = contentType || msgType;
   return {
@@ -93,13 +95,7 @@ export function describeMobileOfficeMessage(
   };
 }
 
-/**
- * Source-specific classifier for Mobile Office archives.
- *
- * It intentionally ignores WeChat app-message/quote heuristics: replies,
- * links, and media are not resolved from the Mobile Office database, and any
- * media type must stay a plain, non-clickable placeholder in the reader.
- */
+/** Classify Mobile Office archives independently of WeChat's text heuristics. */
 export function classifyMobileOfficeMessage(message: Message): ClassifiedMessage {
   const meta = describeMobileOfficeMessage(message);
   const raw = message.content_text || "";

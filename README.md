@@ -35,7 +35,7 @@
 - **通道化白名单采集**：每个通道独立维护会话白名单、采集频率、允许时段、运行星期、通道时区与启停状态；首次与增量同步按来源分片、来源表、表代际、`local_id` 和 `server_id`（移动办公为来源字符串消息 ID）幂等去重。
 - **任务排程与可观测性**：定时排程、手动「立即抓取」、暂停/恢复、运行记录与结构化运行日志；页面以通道时区的绝对时间为主展示，状态明确区分「已暂停 / 未排程 / 已到期 / 等待执行」。
 - **在线归档阅读**：私聊/群聊分离的聊天气泡视图，虚拟列表、向上滚动自动加载更早一页、图片缩略图/原图预览与灯箱查看。
-- **本机图片归档与历史回填**：结合微信标准附件目录与本机 `temp` 目录回查，支持旧版 XOR 与微信 4.x AES/XOR/WXGF 本地解码、鉴权访问与按通道暂停/继续回填。移动办公消息的图片、语音、视频和文件显示类型占位，不参与图片回填与客户端补采。
+- **图片归档与历史回填**：微信支持本机附件解码和客户端辅助补采。移动办公优先使用本机缓存，缺少可用原图时由后台从 `d.andfx.net` 补取。两种来源均支持鉴权预览、原图下载和按通道暂停、继续回填。
 - **分级只读接入**：单通道默认共享 Web 主端口（`/api/channel/v1`，`X-Channel-Token`），即建即用；按需开启独立监听端口（`/v1`）；每通道自动创建隔离的 PostgreSQL 只读角色与 `channel_<id>` Schema 视图，另有实例级只读角色 SQL 脚本；管理级全局只读接口 `/api/v1/reader`（`Authorization: Bearer`）。
 - **告警与快照策略**：SMTP 失败告警（连续失败阈值、冷却时间、失败/部分成功触发；未配置 SMTP 时记录 `skipped` 事件，邮件仅含状态与错误摘要，不含聊天正文）；设置页可切换是否接受复制快照。
 
@@ -282,7 +282,7 @@ $groupId = '<GROUP_ID>'
 | `.\start.ps1 -SkipFrontendBuild` | 直接复用 `web\dist`，升级数据库并后台启动 |
 | `.\start.ps1 -Restart` | 停止后台服务，复用 `web\dist` 并后台启动 |
 | `.\start.ps1 -RebuildFrontend` | 先在临时目录构建前端，成功后停止旧服务并后台启动新版 |
-| `.\start.ps1 -Stop` | 停止由当前安装目录启动的后台服务和采集 Worker |
+| `.\start.ps1 -Stop` | 停止当前目录及相邻旧项目目录中由脚本管理的后台服务和 Worker |
 | `.\start.ps1 -Status` | 查看后台服务状态和日志位置 |
 | `.\start.ps1 -PrepareOnly` | 只准备依赖、构建前端和升级数据库 |
 
@@ -313,7 +313,7 @@ $groupId = '<GROUP_ID>'
    关闭凭据弹窗后不再回显明文，请立即妥善保存；剪贴板不可用时可直接选中文本手动复制。后续可在通道详情顶部「凭据」菜单分别轮换 API Token 或 PG 只读密码。
 8. 进入通道详情页，点击顶部「立即抓取」验证首次采集，然后在三个标签页中查看结果：
 
-   - 「归档阅读」：按会话浏览聊天记录、查看图片与状态卡片、展开顶部「图片回填」工具栏。移动办公通道的阅读页显示文本与类型占位。
+   - 「归档阅读」：按会话浏览聊天记录、查看图片与状态卡片、展开顶部「图片回填」工具栏。移动办公通道支持图片、撤回和群成员变更，其他媒体显示类型占位。
    - 「运行记录」：查看历次抓取耗时、新增/跳过条数、状态与结构化运行日志。
    - 「API 接入」：查看主端口/独立端口实际状态与可复制的占位符调用示例。
 9. 在左侧「系统设置」中配置「邮件告警」「快照策略」「API 令牌」「只读接入说明」与「外观与配色」。
@@ -356,7 +356,8 @@ $groupId = '<GROUP_ID>'
 > - 只有支持的入口（主端口 `/api/channel/v1/messages`、独立端口 `/v1/messages`、管理端 `/api/v1/channels/{id}/messages`）会在每条图片消息的 `media[]` 中返回实际可下载的 `url`（以及原图对应的 `thumbnail_url`）。`/api/v1/reader/messages` 不填充媒体下载 URL。
 > - 通道消息接口返回的 `media[].url` 是以根目录 `/` 起始的绝对路径（主端口如 `/api/channel/v1/media/42`，独立端口如 `/v1/media/42`）。客户端必须将其按服务 origin（协议 + 主机 + 端口）解析，不要直接拼在 `/api/channel/v1` 或 `/v1` 后面（否则会出现重复前缀），下载时需附带同一个 `X-Channel-Token`。
 > - 仅当图片在磁盘上存在且状态对应有效资产时 `media[].url` 才非 `null`；响应带 `ETag`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-cache, must-revalidate`，支持通过 `If-None-Match` 命中 `304 Not Modified`。每次复核授权可防止已变更的通道规则继续通过缓存访问旧图片。
-> - 移动办公通道没有已归档媒体资产；对这类通道请求媒体端点返回 HTTP 409。
+> - 移动办公图片使用相同的通道媒体地址和鉴权规则。未取得原图时，若有本机缩略图，响应仍可提供缩略图地址。
+> - 每条 `media[]` 带 `source`：`local` 表示本机校验通过的原图/缩略图，`cdn` 表示从厂商 CDN 补取、未能与消息 `fileHash` 对齐的非原图；工作台据此显示「非原图」标记。
 
 ### 1. 主端口通道只读 API（`/api/channel/v1`，推荐）
 
@@ -762,7 +763,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 - `items[]`：`local_id`（源表行号）、`external_id`（来源字符串消息 ID，`msgId` 优先、`uuid` 回退）、`timestamp_ms`（毫秒）、`sender_id`（不透明发送者 ID）、`sender_name`、`is_self`、`content_type`、`base_type`、`msg_type`、`content_text`、`content_json`、`content_raw`、`content_raw_encoding`。
 - `has_more` 与 `next_after_local_id`：翻页游标。`scanned` 为本页实际读取条数。
-- 文本消息归档原文；图片、视频、语音、文件、名片、位置等类型归档固定的类型占位文本（如 `[图片]`、`[文件]`），未知类型显示 `[移动办公消息：<类型>]`。
+- 文本消息归档原文。CLI 的图片正文为 `[图片]`，平台使用关联媒体展示图片。撤回和群成员变更以系统消息展示。视频、语音、文件、名片和位置继续使用类型占位，未知类型显示 `[移动办公消息：<类型>]`。
 - 本人消息的 `sender_id` 即账号 ID、`sender_name` 为「我」、`is_self` 为 `true`；群成员的 `sender_id` 是由 `ARCHIVE_SECRET_KEY` 派生的不透明 ID，纯数字昵称（11 或 13 位）显示为「成员」。
 
 错误与退出码：读取失败（账号不存在、数据目录未找到、SQLCipher DLL 无法加载、推导凭据打不开且未配置 `MOBILE_OFFICE_KEYS_FILE` 覆盖、库锁定（`SQLITE_BUSY`）、消息结构异常等）时输出错误到 stderr 并返回退出码 `2`。读取过程只打开只读句柄，不写入源库。
@@ -771,7 +772,13 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 ## 图片归档与历史回填
 
-以下流程适用于微信来源的通道。移动办公通道不执行图片回填与客户端补采，消息中的媒体以类型占位展示。
+### 移动办公图片
+
+平台先检查账号 `temp` 目录中与消息关联的原图和缩略图；本机缓存仍必须与消息记录的原图哈希或大小一致。缺少可用原图时，后台可从厂商 `d.andfx.net` 补取原图，校验 HTTPS 主机与路径、禁止跳转、传输完整性（含 `Content-Length`）、大小上限以及图片格式、结构和尺寸后保存到 `ARCHIVE_MEDIA_DIR`。厂商 CDN 副本不要求与消息 `fileHash` 一致，因此会以 `message_media.source = 'cdn'` 标记为非原图，工作台图片卡片和灯箱显示「非原图」；本机校验通过的图片保持 `source = 'local'`。原图请求最多 10 秒。仅取得缩略图时仍可预览，失败项可从「图片回填」选择「重试未就绪项」。厂商的资源保留由实际可用性决定。
+
+**哈希异常样本（2026-12-09）**：13 条中移办公图片探测样本里，8 条下载内容与消息记录哈希一致，5 条厂商 CDN 下载内容与 `fileHash` 不一致。后者不再按 `decode_failed` 拒绝，而是在通过传输和图片结构校验后归档为 `source = 'cdn'` 的非原图并在工作台标注；对应消息为 `11545`（2026-12-03 10:30:19）、`10955`（2026-12-04 17:41:23）、`10956`（2026-12-04 17:43:02）、`10961`（2026-12-07 14:35:17）和 `10962`（2026-12-07 14:35:18）。本机 `temp` 缓存仍要求哈希或大小一致，不一致时继续按 `decode_failed` 处理。
+
+升级后，存量图片占位会按已保存的来源类型识别，并从原始归档记录回填。启用通道自动处理白名单中的未尝试图片，管理员也可以在停用排程的通道手动启动。暂停回填会暂停该通道的自动补图资格。同一会话如另有启用且允许自动补图的通道，仍可按该通道的范围处理。
 
 ### 本机图片发现与边界
 
@@ -880,7 +887,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 | 存储位置 | 存放内容 | 生命周期与注意事项 |
 |---|---|---|
 | `ARCHIVE_MEDIA_DIR`（Windows 默认 `%LOCALAPPDATA%\WeChatArchive\media`） | 实际解码后的图片文件，按内容 SHA-256 去重，路径形如 `<sha256前2位>/<sha256>.<ext>` | 长期归档文件。备份或迁移服务时必须与 PostgreSQL 一起保留；仅删磁盘文件会导致数据库引用仍在但 HTTP 下载返回 `404` |
-| PostgreSQL（`media_assets`、`message_media` 表及 `channel_<id>.v_message_media` 视图） | 图片去重元数据（`sha256`、`relative_path`、`mime_type`、`size_bytes`、`width`、`height`）与每条消息的状态/引用关系 | 不存储图片二进制内容；只保存指向 `ARCHIVE_MEDIA_DIR` 的相对路径引用 |
+| PostgreSQL（`media_assets`、`message_media` 表及 `channel_<id>.v_message_media` 视图） | 图片去重元数据（`sha256`、`relative_path`、`mime_type`、`size_bytes`、`width`、`height`）、每条消息的状态/引用关系与来源（`source = 'local' \| 'cdn'`） | 不存储图片二进制内容；只保存指向 `ARCHIVE_MEDIA_DIR` 的相对路径引用 |
 | `%LOCALAPPDATA%\WeChatArchive\snapshots`（非 Windows 为系统临时目录下用户私有目录） | 采集期间的微信数据库临时解密快照 | 仅运行期临时文件；Worker 复用未变更分片、退出时自动清理、下次启动清理已遗弃目录；勿将 `ARCHIVE_MEDIA_DIR` 指向此处或 `web/dist` |
 
 ---
@@ -889,7 +896,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 ### 数据与运行策略
 
-- **原始数据隔离**：原始 XML 与微信源媒体凭据仅存入 `message_raw` 基表，只读视图、通道 API 与 Reader API 均不暴露。
+- **原始数据隔离**：原始 XML、微信源媒体凭据及中移办公源图片引用保存在 `message_raw` 基表。只读视图、通道 API 与 Reader API 只返回面向归档的字段，图片下载使用平台地址。
 - **复制快照与 WAL 校验**：
   - 采集时对正在运行的微信数据库制作临时拷贝快照，默认标记为 `partial`。可在「系统设置 → 快照策略」切换「接受部分拷贝快照」（数据库未保存过该开关时回退使用 `.env` 中的 `ARCHIVE_ALLOW_PARTIAL_SNAPSHOT`）。
   - 接受复制快照不会忽略 WAL 校验失败、分片文件缺失或密钥缺失等完整性错误。WAL 覆盖范围无法验证时，日志会列出受影响分片并冻结对应游标，待分片恢复后再继续增量同步。
@@ -920,7 +927,7 @@ psql "$env:DATABASE_URL" -f sql/readonly_role.sql
 
 4. 运行 `.\start.ps1 -RebuildFrontend` 后台启动新版。只改 `.env` 时用 `.\start.ps1 -Restart` 即可。
 
-首次切换到 `wechat-mobile-office-archive` 目录时，先在旧目录运行 `.\start.ps1 -Stop`，再复制或克隆新版本并保留原来的 `.env`。新的 `.venv311` 会在新目录重新创建。PostgreSQL 数据库、通道账号、归档消息以及 `ARCHIVE_MEDIA_DIR` 指向的媒体文件都沿用原位置，升级只会按 Alembic 迁移补齐数据库结构，不需要搬迁已有数据。微信和移动办公 CLI 的用户配置仍保存在 `~/.wechat-cli`。旧目录中的后台服务状态文件可以由新启动脚本识别，迁移前已停止的实例不需要额外处理。
+首次切换到 `wechat-mobile-office-archive` 目录时，先在旧目录运行 `.\start.ps1 -Stop`，再复制或克隆新版本并保留原来的 `.env`。复制或克隆来的 `.venv311` 若仍绑定旧源码，启动脚本会卸载旧版 `wechat-cli` editable 包并在新目录重新安装平台包，以修复命令入口指向。PostgreSQL 数据库、通道账号、归档消息以及 `ARCHIVE_MEDIA_DIR` 指向的媒体文件都沿用原位置，升级只会按 Alembic 迁移补齐数据库结构，不需要搬迁已有数据。微信和移动办公 CLI 的用户配置仍保存在 `~/.wechat-cli`。脚本会检查相邻的旧 `wechat-cli` 项目状态，并读取服务进程记录的原控制目录。原控制目录仍在时会先请求优雅停止，45 秒无响应会结束该服务进程树；目录随项目移动后已不存在时，会立即结束对应进程树。
 
 日常运维：
 
@@ -1044,7 +1051,7 @@ start.ps1 / start.bat      Windows 一键准备与启动脚本
 - 面板显示「缺少图片密钥」：微信 4.x `V2` 图片需运维配置 `WECHAT_CLI_IMAGE_KEY` / `config.json` 或安装外部 `wxkey` 后重试回填。
 - 面板显示「缺少 ffmpeg」：将 `ffmpeg` 加入系统 `PATH` 后重试回填。
 - HTTP 下载图片返回 `404`：确认请求使用通道消息接口返回的 `media[].url` 并按服务 origin 解析、携带了正确的 `X-Channel-Token`、对应会话仍在通道白名单内，且 `ARCHIVE_MEDIA_DIR` 下的实际图片文件未被删除或改动。
-- 移动办公通道请求媒体端点返回 `409`：移动办公来源不产生已归档媒体资产，属预期行为。
+- 移动办公通道找不到可用原图时，可检查该消息是否仍在通道白名单内，并通过「图片回填」重试。微信客户端辅助补采入口仅用于微信通道。
 
 ---
 
