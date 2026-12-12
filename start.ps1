@@ -25,6 +25,9 @@ $readyFile = Join-Path $runtime 'ready'
 $stopFile = Join-Path $runtime 'stop'
 $stderrLog = Join-Path $runtime 'stderr.log'
 $legacyRuntime = Join-Path $PSScriptRoot '.archive-runtime'
+$previousProject = Join-Path (Split-Path -Parent $PSScriptRoot) 'wechat-cli'
+$previousRuntime = Join-Path $previousProject '.runtime\service'
+$previousLegacyRuntime = Join-Path $previousProject '.archive-runtime'
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments, [string]$Failure) {
     & $Program @Arguments
@@ -40,23 +43,41 @@ function Assert-LocalDirectory([string]$Path) {
 
 function Get-ManagedProcesses {
     $managedProcesses = @()
-    foreach ($candidateRuntime in @($runtime, $legacyRuntime)) {
-        Assert-LocalDirectory $candidateRuntime
-        $candidateStateFile = Join-Path $candidateRuntime 'service.json'
-        if (-not (Test-Path -LiteralPath $candidateStateFile -PathType Leaf)) { continue }
+    $candidates = @(
+        [pscustomobject]@{ Runtime = $runtime; Label = '当前目录' },
+        [pscustomobject]@{ Runtime = $legacyRuntime; Label = '旧版运行目录' },
+        [pscustomobject]@{ Runtime = $previousRuntime; Label = '原项目目录' },
+        [pscustomobject]@{ Runtime = $previousLegacyRuntime; Label = '原项目旧版运行目录' }
+    )
+    foreach ($candidate in $candidates) {
+        $candidateRuntime = $candidate.Runtime
         try {
+            Assert-LocalDirectory $candidateRuntime
+            $candidateStateFile = Join-Path $candidateRuntime 'service.json'
+            if (-not (Test-Path -LiteralPath $candidateStateFile -PathType Leaf)) { continue }
             $state = Get-Content -LiteralPath $candidateStateFile -Raw | ConvertFrom-Json
             $process = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
             if ($process -and -not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks.ToString() -eq $state.started) {
+                $controlRuntime = $candidateRuntime
+                $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)" -ErrorAction Stop
+                $managedDirMatch = [regex]::Match($processInfo.CommandLine, '--managed-dir\s+(?:"([^"]+)"|(\S+))')
+                if ($managedDirMatch.Success -and $processInfo.CommandLine -match '-m\s+wechat_mobile_office_archive') {
+                    $processRuntime = if ($managedDirMatch.Groups[1].Success) { $managedDirMatch.Groups[1].Value } else { $managedDirMatch.Groups[2].Value }
+                    if ([IO.Path]::IsPathRooted($processRuntime)) { $controlRuntime = [IO.Path]::GetFullPath($processRuntime) }
+                }
+                $controlRuntimeExists = Test-Path -LiteralPath $controlRuntime -PathType Container
                 $managedProcesses += [pscustomobject]@{
                     Process = $process
                     StateFile = $candidateStateFile
-                    ReadyFile = Join-Path $candidateRuntime 'ready'
-                    StopFile = Join-Path $candidateRuntime 'stop'
-                    StderrLog = Join-Path $candidateRuntime 'stderr.log'
+                    ReadyFile = Join-Path $controlRuntime 'ready'
+                    StopFile = Join-Path $controlRuntime 'stop'
+                    StderrLog = Join-Path $controlRuntime 'stderr.log'
+                    ControlRuntimeExists = $controlRuntimeExists
+                    Label = $candidate.Label
                 }
             }
         } catch {
+            Write-Warning "无法读取托管服务状态 $candidateRuntime：$($_.Exception.Message)"
             continue
         }
     }
@@ -65,13 +86,32 @@ function Get-ManagedProcesses {
 
 function Stop-ManagedService($ManagedService) {
     $process = $ManagedService.Process
-    [IO.File]::WriteAllText($ManagedService.StopFile, '')
-    Write-Host "正在停止 Web 和采集 Worker（PID $($process.Id)）…"
-    if (-not $process.WaitForExit(45000)) {
-        throw "等待服务停止超时。请查看 $($ManagedService.StderrLog)，再用 -Stop 检查。"
+    if ($ManagedService.ControlRuntimeExists) {
+        [IO.File]::WriteAllText($ManagedService.StopFile, '')
+        Write-Host "正在停止 $($ManagedService.Label) Web 和采集 Worker（PID $($process.Id)）…"
+        if (-not $process.WaitForExit(45000)) {
+            throw "服务 PID $($process.Id) 未在 45 秒内停止。请查看 $($ManagedService.StderrLog)，并检查服务进程。"
+        }
+    } else {
+        Write-Host "原控制目录已不存在，正在结束无法收到停止信号的服务进程（PID $($process.Id)）…"
+        Invoke-Checked 'taskkill.exe' @('/PID', $process.Id.ToString(), '/T', '/F') '结束已迁移的旧服务进程树失败'
     }
     Remove-Item -LiteralPath $ManagedService.StateFile, $ManagedService.ReadyFile, $ManagedService.StopFile -Force -ErrorAction SilentlyContinue
     Write-Host '服务已停止。'
+}
+
+function Stop-ManagedServices($ManagedServices) {
+    $failures = @()
+    foreach ($managedService in $ManagedServices) {
+        try {
+            Stop-ManagedService $managedService
+        } catch {
+            $failures += "PID $($managedService.Process.Id)：$($_.Exception.Message)"
+        }
+    }
+    if ($failures.Count -gt 0) {
+        throw "以下托管服务未能停止：$($failures -join '；')"
+    }
 }
 
 function Initialize-Python {
@@ -161,16 +201,16 @@ try {
             if (Test-Path -LiteralPath $managedService.StopFile) { $state = '正在停止' }
             elseif (Test-Path -LiteralPath $managedService.ReadyFile) { $state = '运行中' }
             else { $state = '正在启动' }
-            Write-Host "后台服务$state（PID $($managedService.Process.Id)）。日志：$($managedService.StderrLog)"
+            Write-Host "$($managedService.Label)后台服务$state（PID $($managedService.Process.Id)）。日志：$($managedService.StderrLog)"
         }
         return
     }
     if ($Stop) {
         if ($managedProcesses.Count -eq 0) {
-            Write-Host '本目录没有由启动脚本管理的服务。旧版前台实例请在原窗口按 Ctrl+C 停止。'
+            Write-Host '未发现由启动脚本管理的后台服务。旧版前台实例请在原窗口按 Ctrl+C 停止。'
             return
         }
-        foreach ($managedService in $managedProcesses) { Stop-ManagedService $managedService }
+        Stop-ManagedServices $managedProcesses
         return
     }
     if ($managedProcesses.Count -gt 0 -and -not ($Restart -or $RebuildFrontend)) {
@@ -192,7 +232,7 @@ try {
         Build-Frontend $preparedDist
     }
 
-    foreach ($managedService in $managedProcesses) { Stop-ManagedService $managedService }
+    Stop-ManagedServices $managedProcesses
     Invoke-Checked $python @('-m', 'wechat_mobile_office_archive', 'db', 'upgrade') '数据库升级失败'
     if ($build) {
         Publish-Frontend $preparedDist $previousDist
